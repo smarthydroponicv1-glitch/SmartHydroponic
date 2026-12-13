@@ -1,0 +1,1830 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Smart Hydroponic Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="/socket.io/socket.io.js"></script>
+
+  <style>
+    :root {
+      --bg-canvas: #eef1f7;
+      --bg-surface: #ffffff;
+      --bg-soft: #f8f9fc;
+      --text-main: #1e2433;
+      --text-muted: #6c758d;
+      --accent: #5b46f6;
+      --accent-soft: rgba(91, 70, 246, 0.1);
+      --border: #eceff5;
+      --shadow: 0 10px 30px rgba(30, 36, 51, 0.06);
+      --radius-lg: 18px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: 'Segoe UI', Arial, sans-serif;
+      background: linear-gradient(135deg, #e8ecf8 0%, #f4f6fb 55%, #e5ebfa 100%);
+      margin: 0;
+      padding: 20px;
+      color: var(--text-main);
+      min-height: 100vh;
+    }
+
+    /* --- Layar Login --- */
+    .login-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 10000;
+      background: linear-gradient(135deg, #e8ecf8 0%, #f4f6fb 55%, #e5ebfa 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .login-overlay.hidden {
+      display: none;
+    }
+
+    .login-card {
+      width: 100%;
+      max-width: 380px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      box-shadow: var(--shadow);
+      padding: 28px 26px;
+    }
+
+    .login-header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+
+    .login-field {
+      margin-bottom: 14px;
+    }
+
+    .login-field label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+      color: var(--text-main);
+    }
+
+    .login-field input {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #d5dbe7;
+      border-radius: var(--radius-sm);
+      font-size: 14px;
+      color: var(--text-main);
+      background: #fff;
+    }
+
+    .btn-login-submit {
+      width: 100%;
+      padding: 11px;
+      border: none;
+      border-radius: var(--radius-sm);
+      background: var(--accent);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      margin-top: 4px;
+    }
+
+    .btn-login-submit:hover {
+      filter: brightness(0.94);
+    }
+
+    .btn-login-submit:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+    }
+
+    .login-error {
+      margin-top: 10px;
+      font-size: 12.5px;
+      color: #dc2626;
+      font-weight: 600;
+      min-height: 18px;
+      text-align: center;
+    }
+
+    .app-shell {
+      max-width: 1320px;
+      margin: 0 auto;
+      background: var(--bg-soft);
+      border-radius: 24px;
+      box-shadow: var(--shadow);
+      display: grid;
+      grid-template-columns: 245px 1fr;
+      overflow: hidden;
+      min-height: calc(100vh - 40px);
+      transition: grid-template-columns 0.25s ease;
+    }
+
+    .app-shell.sidebar-collapsed {
+      grid-template-columns: 78px 1fr;
+    }
+
+    .app-shell.sidebar-collapsed .brand-text,
+    .app-shell.sidebar-collapsed .menu-label,
+    .app-shell.sidebar-collapsed .sidebar-footer {
+      display: none;
+    }
+
+    .app-shell.sidebar-collapsed .brand {
+      justify-content: center;
+      padding: 4px 0 20px;
+    }
+
+    .app-shell.sidebar-collapsed .tab-btn {
+      justify-content: center;
+      padding: 12px 8px;
+      position: relative;
+    }
+
+    .app-shell.sidebar-collapsed .nav-badge {
+      position: absolute;
+      top: 4px;
+      right: 6px;
+      padding: 1px 5px;
+      font-size: 10px;
+      min-width: 18px;
+    }
+
+    .toast-container {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      z-index: 9999;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-width: 360px;
+    }
+
+    .toast-item {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      box-shadow: 0 12px 24px rgba(30, 36, 51, 0.14);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      animation: slideInToast 0.25s ease;
+    }
+
+    .toast-item.pump { border-left-color: #16a34a; }
+    .toast-item.warning { border-left-color: #ea580c; }
+    .toast-item.info { border-left-color: var(--accent); }
+
+    .toast-title {
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 2px;
+      color: var(--text-main);
+    }
+
+    .toast-msg {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      line-height: 1.4;
+    }
+
+    .toast-close {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      font-size: 15px;
+      cursor: pointer;
+      padding: 0 2px;
+      line-height: 1;
+    }
+
+    @keyframes slideInToast {
+      from { opacity: 0; transform: translateY(-8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .sidebar {
+      background: var(--bg-surface);
+      border-right: 1px solid var(--border);
+      padding: 20px 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .sidebar-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .hamburger-btn {
+      width: 38px;
+      height: 38px;
+      border: 1px solid var(--border);
+      background: var(--bg-soft);
+      color: var(--text-main);
+      border-radius: var(--radius-sm);
+      font-size: 18px;
+      line-height: 1;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      transition: 0.2s ease;
+      flex-shrink: 0;
+    }
+
+    .hamburger-btn:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: rgba(91, 70, 246, 0.25);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 4px 6px 20px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: bold;
+      font-size: 16px;
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 16px;
+      font-weight: 700;
+      line-height: 1.2;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    .nav-menu {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .tab-btn {
+      width: 100%;
+      padding: 12px 14px;
+      border: none;
+      background-color: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      border-radius: var(--radius-md);
+      font-weight: 600;
+      font-size: 14px;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      transition: 0.2s ease;
+    }
+
+    .menu-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      white-space: nowrap;
+    }
+
+    .tab-btn:hover {
+      background-color: var(--bg-soft);
+      color: var(--text-main);
+    }
+
+    .tab-btn.active {
+      background-color: var(--accent);
+      color: #ffffff;
+      box-shadow: 0 6px 16px rgba(91, 70, 246, 0.25);
+    }
+
+    .nav-badge {
+      background: rgba(91, 70, 246, 0.14);
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      min-width: 22px;
+      text-align: center;
+    }
+
+    .tab-btn.active .nav-badge {
+      background: rgba(255, 255, 255, 0.22);
+      color: #ffffff;
+    }
+
+    .sidebar-footer {
+      margin-top: 24px;
+      padding: 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-soft);
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+
+    .main-area {
+      padding: 24px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .topbar {
+      background: var(--bg-surface);
+      padding: 16px 22px;
+      border-radius: var(--radius-lg);
+      box-shadow: 0 4px 16px rgba(30, 36, 51, 0.04);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .topbar-heading h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+    }
+
+    .last-update {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+
+    .status-container {
+      font-size: 13px;
+      font-weight: 700;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .status-pill {
+      background: var(--bg-soft);
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+    }
+
+    .status-online { color: #16a34a; }
+    .status-offline { color: #dc2626; }
+
+    .tab-content { display: none; }
+    .tab-content.active { display: block; }
+
+    .slide1-warning-box {
+      background: #fff9ed;
+      border: 1px solid #fde3b4;
+      border-left: 5px solid #f59e0b;
+      border-radius: var(--radius-lg);
+      padding: 16px 20px;
+      margin-bottom: 20px;
+      box-shadow: 0 4px 16px rgba(30, 36, 51, 0.04);
+    }
+    .slide1-warning-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: #b45309;
+      margin: 0 0 8px 0;
+    }
+    .slide1-warning-list {
+      margin: 0;
+      padding-left: 20px;
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--text-main);
+    }
+    .slide1-warning-list li { margin-bottom: 4px; }
+    .slide1-warning-list li:last-child { margin-bottom: 0; }
+
+    .crop-phase-box {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-left: 5px solid #16a34a;
+      border-radius: var(--radius-lg);
+      padding: 18px 22px;
+      margin-bottom: 20px;
+      box-shadow: 0 4px 16px rgba(30, 36, 51, 0.04);
+    }
+
+    .crop-phase-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .crop-phase-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(22, 163, 74, 0.12);
+      color: #15803d;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .crop-phase-guides {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 10px;
+      margin: 12px 0;
+    }
+
+    .crop-guide-chip {
+      background: var(--bg-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 9px 12px;
+      font-size: 12px;
+    }
+
+    .crop-guide-chip span {
+      display: block;
+      color: var(--text-muted);
+      font-size: 11px;
+      margin-bottom: 2px;
+    }
+
+    .crop-guide-chip strong {
+      color: var(--text-main);
+      font-size: 13px;
+    }
+
+    .crop-phase-form {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .crop-phase-form select,
+    .crop-phase-form input[type="number"],
+    .crop-phase-form input[type="text"] {
+      padding: 7px 10px;
+      border: 1px solid #d5dbe7;
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      background: #fff;
+      color: var(--text-main);
+    }
+
+    .crop-phase-form input[type="number"] {
+      width: 78px;
+      text-align: center;
+      font-weight: 700;
+    }
+
+    .crop-phase-form input[type="text"] {
+      flex: 1 1 240px;
+      min-width: 200px;
+    }
+
+    .card {
+      background: var(--bg-surface);
+      padding: 20px;
+      border-radius: var(--radius-lg);
+      text-align: center;
+      box-shadow: 0 4px 16px rgba(30, 36, 51, 0.04);
+      border: 1px solid var(--border);
+    }
+
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 18px;
+      margin-bottom: 20px;
+    }
+    .card h3 {
+      margin-top: 0;
+      color: var(--text-muted);
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .card .val {
+      font-size: 28px;
+      font-weight: 700;
+      margin: 8px 0 0;
+      color: var(--text-main);
+    }
+
+    .charts-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 18px;
+    }
+    .chart-card {
+      background: var(--bg-surface);
+      padding: 16px;
+      border-radius: var(--radius-lg);
+      box-shadow: 0 4px 16px rgba(30, 36, 51, 0.04);
+      border: 1px solid var(--border);
+    }
+
+    .control-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 18px;
+    }
+    .panel-box {
+      background: var(--bg-surface);
+      padding: 20px 22px;
+      border-radius: var(--radius-lg);
+      box-shadow: 0 4px 16px rgba(30, 36, 51, 0.04);
+      border: 1px solid var(--border);
+    }
+    .panel-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--text-main);
+      text-align: center;
+      margin-bottom: 16px;
+    }
+    .control-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border);
+      gap: 10px;
+    }
+    .control-row:last-child { border-bottom: none; }
+    .control-label {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+    .control-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .dosing-group { display: flex; flex-direction: column; gap: 11px; margin-top: 6px; }
+    .input-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .input-box .control-label { min-width: 105px; }
+    .dose-unit-group {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12.5px;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+    .input-box input {
+      width: 68px;
+      padding: 6px;
+      border: 1px solid #d5dbe7;
+      border-radius: var(--radius-sm);
+      text-align: center;
+      font-weight: 700;
+      color: var(--text-main);
+    }
+    .btn-dosing {
+      padding: 7px 11px;
+      border: none;
+      border-radius: var(--radius-sm);
+      background-color: var(--accent);
+      color: white;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.2s;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .btn-dosing:hover { filter: brightness(0.93); }
+    .btn-dosing-ph-up { background-color: #0d9488; }
+    .btn-dosing-ph-down { background-color: #ea580c; }
+    .btn-dosing-simultan {
+      background-color: #7c3aed;
+      width: 100%;
+      padding: 10px;
+      margin-top: 4px;
+      font-size: 13px;
+    }
+
+    .status-log-box {
+      margin-top: 10px;
+      padding: 10px 12px;
+      background: var(--bg-soft);
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+      color: var(--text-main);
+      border-left: 3px solid var(--accent);
+    }
+
+    .pilot-status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      color: #dc2626;
+      white-space: nowrap;
+    }
+    .pilot-lamp {
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background-color: #dc2626;
+      box-shadow: 0 0 8px rgba(220, 38, 38, 0.55);
+      transition: 0.3s;
+    }
+    .pilot-lamp.on {
+      background-color: #16a34a;
+      box-shadow: 0 0 8px rgba(22, 163, 74, 0.55);
+    }
+
+    .switch { position: relative; display: inline-block; width: 46px; height: 24px; flex-shrink: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background-color: #cbd5e1;
+      transition: .3s;
+      border-radius: 24px;
+    }
+    .slider:before {
+      position: absolute;
+      content: "";
+      height: 18px;
+      width: 18px;
+      left: 3px;
+      bottom: 3px;
+      background-color: white;
+      transition: .3s;
+      border-radius: 50%;
+    }
+    input:checked + .slider { background-color: #16a34a; }
+    input:checked + .slider:before { transform: translateX(22px); }
+    input:disabled + .slider { opacity: 0.65; cursor: not-allowed; }
+
+    .schedule-box {
+      background: var(--bg-surface);
+      padding: 20px 22px;
+      border-radius: var(--radius-lg);
+      box-shadow: 0 4px 16px rgba(30, 36, 51, 0.04);
+      border: 1px solid var(--border);
+      margin-top: 18px;
+    }
+    .schedule-form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 14px;
+    }
+    .schedule-form input, .schedule-form select {
+      padding: 8px 10px;
+      border: 1px solid #d5dbe7;
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      background: #fff;
+      color: var(--text-main);
+    }
+    .schedule-form input[type="number"] {
+      width: 76px;
+      text-align: center;
+      font-weight: 700;
+    }
+    .btn-add-sch {
+      padding: 8px 16px;
+      background-color: #16a34a;
+      color: white;
+      border: none;
+      border-radius: var(--radius-sm);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-add-sch:hover { filter: brightness(0.94); }
+    .btn-del {
+      padding: 5px 10px;
+      background-color: #dc2626;
+      color: white;
+      border: none;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .filter-card {
+      background: var(--bg-surface);
+      padding: 15px 20px;
+      border-radius: var(--radius-lg);
+      box-shadow: 0 4px 16px rgba(30, 36, 51, 0.04);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .filter-card input[type="date"] {
+      padding: 8px 12px;
+      border: 1px solid #d5dbe7;
+      border-radius: var(--radius-sm);
+      font-size: 14px;
+      color: var(--text-main);
+    }
+    .btn-search {
+      padding: 8px 20px;
+      background-color: var(--accent);
+      color: white;
+      border: none;
+      border-radius: var(--radius-sm);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-export {
+      padding: 8px 16px;
+      background-color: #1e2433;
+      color: white;
+      border: none;
+      border-radius: var(--radius-sm);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-secondary-sm {
+      padding: 6px 12px;
+      background-color: var(--bg-soft);
+      color: var(--text-main);
+      border: 1px solid #d5dbe7;
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-secondary-sm:hover:not(:disabled) { background-color: #e2e8f0; }
+    .btn-secondary-sm:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-accent-sm {
+      padding: 6px 12px;
+      background-color: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid rgba(91, 70, 246, 0.25);
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-accent-sm:hover { background-color: rgba(91, 70, 246, 0.16); }
+
+    .param-status-normal {
+      color: #16a34a;
+      font-weight: 700;
+    }
+
+    .param-status-alert {
+      color: #dc2626;
+      font-weight: 700;
+    }
+
+    .table-container {
+      background: var(--bg-surface);
+      padding: 18px;
+      border-radius: var(--radius-lg);
+      box-shadow: 0 4px 16px rgba(30, 36, 51, 0.04);
+      border: 1px solid var(--border);
+      margin-top: 15px;
+      overflow-x: auto;
+    }
+    table { width: 100%; border-collapse: collapse; text-align: center; font-size: 13.5px; }
+    th {
+      padding: 12px;
+      background-color: var(--bg-soft);
+      color: var(--text-muted);
+      font-weight: 700;
+      border-bottom: 1px solid var(--border);
+    }
+    td {
+      padding: 12px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-main);
+    }
+    tr:last-child td { border-bottom: none; }
+
+    .notif-page-grid,
+    .settings-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 18px;
+    }
+
+    .notif-settings-box {
+      background: var(--bg-surface);
+      padding: 20px 22px;
+      border-radius: var(--radius-lg);
+      box-shadow: 0 4px 16px rgba(30, 36, 51, 0.04);
+      border: 1px solid var(--border);
+    }
+
+    .notif-settings-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .notif-settings-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--text-main);
+      margin: 0;
+    }
+
+    .settings-field-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .settings-field-row:last-child {
+      border-bottom: none;
+    }
+
+    .settings-range-inputs {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .settings-range-inputs input {
+      width: 74px;
+      padding: 6px 8px;
+      border: 1px solid #d5dbe7;
+      border-radius: var(--radius-sm);
+      text-align: center;
+      font-weight: 700;
+      color: var(--text-main);
+      background: #fff;
+    }
+
+    .settings-select,
+    .settings-text-input {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid #d5dbe7;
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      color: var(--text-main);
+      background: #fff;
+      margin-top: 6px;
+    }
+
+    .settings-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .inline-notif-popup {
+      display: none;
+      margin-bottom: 14px;
+      padding: 14px 16px;
+      border-radius: var(--radius-md);
+      background: #f5f3ff;
+      border: 1px solid #ddd6fe;
+      border-left: 5px solid var(--accent);
+      box-shadow: 0 6px 18px rgba(91, 70, 246, 0.1);
+    }
+
+    .inline-notif-popup.show {
+      display: block;
+      animation: slideInToast 0.22s ease;
+    }
+
+    .inline-notif-popup.pump {
+      background: #f0fdf4;
+      border-color: #bbf7d0;
+      border-left-color: #16a34a;
+    }
+
+    .inline-notif-popup.warning {
+      background: #fff7ed;
+      border-color: #fed7aa;
+      border-left-color: #ea580c;
+    }
+
+    .inline-notif-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 4px;
+    }
+
+    .inline-notif-badge {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      color: var(--accent);
+    }
+
+    .inline-notif-popup.pump .inline-notif-badge { color: #15803d; }
+    .inline-notif-popup.warning .inline-notif-badge { color: #c2410c; }
+
+    .inline-notif-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-main);
+      margin: 2px 0;
+    }
+
+    .inline-notif-msg {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      line-height: 1.45;
+    }
+
+    .inline-notif-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 10px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .notif-history-list {
+      margin-top: 10px;
+      max-height: 360px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--bg-soft);
+      padding: 10px 12px;
+    }
+
+    .notif-log-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 9px 6px;
+      border-bottom: 1px solid var(--border);
+      font-size: 12.5px;
+    }
+
+    .notif-log-item:last-child { border-bottom: none; }
+
+    .notif-log-time {
+      color: var(--text-muted);
+      font-size: 11.5px;
+      white-space: nowrap;
+    }
+
+    @media (max-width: 900px) {
+      body { padding: 10px; }
+      .app-shell,
+      .app-shell.sidebar-collapsed {
+        grid-template-columns: 1fr;
+        border-radius: 16px;
+      }
+      .sidebar {
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+        padding: 14px 16px;
+      }
+      .brand {
+        padding-bottom: 12px;
+        margin-bottom: 10px;
+      }
+      .nav-menu {
+        display: flex;
+        flex-direction: row;
+        flex-wrap: wrap;
+      }
+      .app-shell.mobile-menu-hidden .nav-menu {
+        display: none;
+      }
+      .tab-btn {
+        width: auto;
+        flex: 1 1 140px;
+        justify-content: center;
+        text-align: center;
+      }
+      .sidebar-footer { display: none; }
+      .main-area { padding: 16px; }
+      .toast-container {
+        left: 12px;
+        right: 12px;
+        top: 12px;
+        max-width: none;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- LAYAR LOGIN -->
+  <div class="login-overlay" id="login-screen">
+    <div class="login-card">
+      <div class="login-header">
+        <div class="brand-icon">H</div>
+        <div>
+          <div class="brand-title">Hydroponic IoT</div>
+          <div class="brand-sub">Masuk ke Dashboard Monitoring</div>
+        </div>
+      </div>
+
+      <form onsubmit="handleLogin(event)">
+        <div class="login-field">
+          <label for="login-username">Username</label>
+          <input type="text" id="login-username" placeholder="Masukkan username" required autocomplete="username">
+        </div>
+        <div class="login-field">
+          <label for="login-password">Password</label>
+          <input type="password" id="login-password" placeholder="Masukkan password" required autocomplete="current-password">
+        </div>
+        <button type="submit" class="btn-login-submit" id="btn-login-submit">Masuk</button>
+        <div class="login-error" id="login-error-msg"></div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container"></div>
+
+  <div class="app-shell" id="app-shell">
+    <aside class="sidebar">
+      <div>
+        <div class="sidebar-top-row">
+          <button class="hamburger-btn" id="hamburger-btn" onclick="toggleSidebar()" title="Buka / Tutup Menu" aria-label="Buka atau tutup menu navigasi">
+            &#9776;
+          </button>
+          <span class="brand-sub" id="sidebar-state-label">Menu Navigasi</span>
+        </div>
+
+        <div class="brand">
+          <div class="brand-icon">H</div>
+          <div class="brand-text">
+            <div class="brand-title">Hydroponic IoT</div>
+            <div class="brand-sub">Monitoring &amp; Dosing</div>
+          </div>
+        </div>
+
+        <nav class="nav-menu" id="nav-menu">
+          <button class="tab-btn active" onclick="openTab('slide1', this, 'Real-Time Sensor')" title="Real-Time Sensor">
+            <span class="menu-left"><span>📊</span><span class="menu-label">Real-Time Sensor</span></span>
+          </button>
+          <button class="tab-btn" onclick="openTab('slide2', this, 'Kontrol Pompa')" title="Kontrol Pompa">
+            <span class="menu-left"><span>🎛️</span><span class="menu-label">Kontrol Pompa</span></span>
+          </button>
+          <button class="tab-btn" onclick="openTab('slide3', this, 'Riwayat Data')" title="Riwayat Data">
+            <span class="menu-left"><span>📁</span><span class="menu-label">Riwayat Data</span></span>
+          </button>
+          <button class="tab-btn" onclick="openTab('slide4', this, 'Notification')" title="Notification">
+            <span class="menu-left"><span>🔔</span><span class="menu-label">Notification</span></span>
+            <span class="nav-badge" id="notif-unread-badge">0</span>
+          </button>
+          <button class="tab-btn" onclick="openTab('slide5', this, 'Pengaturan')" title="Pengaturan">
+            <span class="menu-left"><span>⚙️</span><span class="menu-label">Pengaturan</span></span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-footer">
+        Sistem pemantauan parameter air &amp; kontrol dosing nutrisi / pH berbasis MQTT &amp; SQLite.
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="topbar-heading">
+            <h1 id="page-heading">Real-Time Sensor</h1>
+            <div class="last-update">Data sensor terakhir diterima: <span id="last-update-time">-</span></div>
+          </div>
+        </div>
+
+        <div class="status-container">
+          <span class="status-pill">Server: <span id="status-text" class="status-offline">● Menghubungkan...</span></span>
+          <span class="status-pill">MQTT Broker: <span id="mqtt-status" class="status-offline">● Disconnected</span></span>
+          <button class="btn-secondary-sm" onclick="handleLogout()">Keluar</button>
+        </div>
+      </header>
+
+      <!-- HALAMAN 1: REAL-TIME SENSOR -->
+      <section id="slide1" class="tab-content active">
+        <div class="crop-phase-box" id="crop-phase-box">
+          <div class="crop-phase-header">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+              <span class="crop-phase-badge">🍈 <span id="phase-label-text">Fase Vegetatif</span></span>
+              <span style="font-size: 13px; font-weight: 700; color: var(--text-main);">
+                Umur: <span id="phase-hss-text">HSS 20</span> • <span id="phase-hst-text">HST 15</span> (<span id="phase-hst-range">HST 15 – 30</span>)
+              </span>
+            </div>
+            <span style="font-size: 11.5px; color: var(--text-muted);">
+              Diperbarui: <span id="phase-updated-at">-</span>
+            </span>
+          </div>
+
+          <div class="control-desc" id="phase-summary-text" style="font-size: 13px; color: var(--text-main);">
+            Pertumbuhan daun, batang, dan sulur aktif; pertahankan pH serta EC konsisten untuk pembentukan kanopi.
+          </div>
+
+          <div class="crop-phase-guides">
+            <div class="crop-guide-chip">
+              <span>Acuan pH Fase Ini</span>
+              <strong id="phase-ph-guide">5.5 – 6.5</strong>
+            </div>
+            <div class="crop-guide-chip">
+              <span>Acuan EC Fase Ini</span>
+              <strong id="phase-ec-guide">1.5 – 2.2 mS/cm</strong>
+            </div>
+            <div class="crop-guide-chip">
+              <span>Acuan Suhu Air</span>
+              <strong id="phase-temp-guide">22 – 29 °C</strong>
+            </div>
+            <div class="crop-guide-chip">
+              <span>Catatan Perawatan</span>
+              <strong id="phase-notes-display">Pertumbuhan vegetatif awal pada media cocopeat.</strong>
+            </div>
+          </div>
+
+          <div class="crop-phase-form">
+            <label class="control-label">Fase:</label>
+            <select id="phase-select" onchange="previewPhaseGuide()">
+              <option value="BIBIT">Fase Bibit / Semai</option>
+              <option value="VEGETATIF" selected>Fase Vegetatif</option>
+              <option value="PEMBUNGAAN_PEMBUAHAN">Fase Pembungaan &amp; Pembuahan</option>
+              <option value="PEMBESARAN_PANEN">Fase Pembesaran &amp; Pematangan Buah</option>
+            </select>
+
+            <label class="control-label">HSS:</label>
+            <input type="number" id="phase-hss-input" value="20" min="0" max="160">
+
+            <label class="control-label">HST:</label>
+            <input type="number" id="phase-hst-input" value="15" min="0" max="150">
+
+            <input type="text" id="phase-notes-input" placeholder="Catatan fase / kondisi tanaman melon...">
+
+            <button class="btn-add-sch" onclick="simpanFaseTanaman()">Simpan Fase</button>
+          </div>
+          <div class="status-log-box" id="phase-status-log" style="margin-top: 10px;">
+            Status Fase: Tersinkronisasi dengan database server.
+          </div>
+        </div>
+
+        <div class="slide1-warning-box">
+          <div class="slide1-warning-title">⚠️ Catatan &amp; Peringatan Operasional Sistem</div>
+          <ul class="slide1-warning-list">
+            <li>Pastikan status <b>Server</b> dan <b>MQTT Broker</b> dalam kondisi terhubung sebelum menjalankan kontrol pompa atau penjadwalan dosing.</li>
+            <li>Periksa ketersediaan cairan nutrisi A &amp; B serta cairan pH Up &amp; pH Down pada tangki sebelum melakukan dosing manual maupun otomatis.</li>
+            <li>Pantau pembacaan Suhu Air, pH, dan EC secara berkala, serta pastikan modul pompa terpisah/terisolasi dengan aman dari gangguan/EMI.</li>
+            <li>Gunakan tab <b>Riwayat Data</b> dan tombol <b>Export CSV</b> untuk merekap serta menganalisis data pengujian di lapangan.</li>
+          </ul>
+        </div>
+
+        <div class="cards-grid">
+          <div class="card">
+            <h3>Suhu Air</h3>
+            <div class="val" id="val-temp">0 °C</div>
+          </div>
+          <div class="card">
+            <h3>Nilai pH</h3>
+            <div class="val" id="val-ph">0</div>
+          </div>
+          <div class="card">
+            <h3>Pekatan EC</h3>
+            <div class="val" id="val-ec">0 mS/cm</div>
+          </div>
+        </div>
+
+        <div class="charts-grid">
+          <div class="chart-card"><canvas id="chartTemp"></canvas></div>
+          <div class="chart-card"><canvas id="chartPH"></canvas></div>
+          <div class="chart-card"><canvas id="chartEC"></canvas></div>
+        </div>
+      </section>
+
+      <!-- HALAMAN 2: KONTROL POMPA -->
+      <section id="slide2" class="tab-content">
+        <div class="panel-box" id="ph-drift-lock-box" style="margin-bottom: 18px; border-left: 5px solid #16a34a;">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
+            <div>
+              <div class="control-label" style="font-size: 15px;">
+                🔒 pH Drift Lock: <span id="drift-lock-badge" style="color: #16a34a;">UNLOCKED (AMAN)</span>
+              </div>
+              <div class="control-desc" id="drift-lock-detail">
+                Rentang aman pH: 5.5 – 6.8. Dosing pH Up/Down akan terkunci otomatis jika pH melewati batas aman.
+              </div>
+            </div>
+            <button class="btn-secondary-sm" id="btn-unlock-drift" onclick="unlockPhDriftLock()" disabled>Buka Kunci (Unlock)</button>
+          </div>
+          <div class="status-log-box" id="drift-lock-log" style="margin-top: 10px;">
+            Status pH Drift Lock: Aktif memantau nilai pH secara real-time.
+          </div>
+        </div>
+
+        <div class="control-grid">
+          <!-- Panel Dosing Otomatis / Terukur -->
+          <div class="panel-box">
+            <div class="panel-title">🧪 Dosing Nutrisi &amp; pH (mL)</div>
+            <div class="dosing-group">
+              <div class="input-box">
+                <span class="control-label">Nutrisi A</span>
+                <div class="dose-unit-group">
+                  <input type="number" id="vol-a" value="25" min="1" max="500">
+                  <span>mL</span>
+                  <button class="btn-dosing" onclick="kirimDosing('A')">Dosing A</button>
+                </div>
+              </div>
+
+              <div class="input-box">
+                <span class="control-label">Nutrisi B</span>
+                <div class="dose-unit-group">
+                  <input type="number" id="vol-b" value="25" min="1" max="500">
+                  <span>mL</span>
+                  <button class="btn-dosing" onclick="kirimDosing('B')">Dosing B</button>
+                </div>
+              </div>
+
+              <div class="input-box">
+                <span class="control-label">pH Up</span>
+                <div class="dose-unit-group">
+                  <input type="number" id="vol-ph-up" value="10" min="1" max="500">
+                  <span>mL</span>
+                  <button class="btn-dosing btn-dosing-ph-up" onclick="kirimDosing('PH_UP')">Dosing Up</button>
+                </div>
+              </div>
+
+              <div class="input-box">
+                <span class="control-label">pH Down</span>
+                <div class="dose-unit-group">
+                  <input type="number" id="vol-ph-down" value="10" min="1" max="500">
+                  <span>mL</span>
+                  <button class="btn-dosing btn-dosing-ph-down" onclick="kirimDosing('PH_DOWN')">Dosing Down</button>
+                </div>
+              </div>
+
+              <button class="btn-dosing btn-dosing-simultan" onclick="kirimDosingSimultanAB()">
+                ⚡ Dosing Simultan Nutrisi A &amp; B
+              </button>
+            </div>
+
+            <div class="status-log-box" id="dosing-status-log">
+              Status Dosing: Menunggu perintah...
+            </div>
+          </div>
+
+          <!-- Panel Kontrol Manual Aktuator (Sinkron dengan Dosing) -->
+          <div class="panel-box">
+            <div class="panel-title">🔌 Kontrol Manual Pompa</div>
+
+            <div class="control-row">
+              <div>
+                <div class="control-label">Pompa Nutrisi A</div>
+                <div class="control-desc" id="desc-nutA">Kontrol manual pompa nutrisi A</div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <div class="pilot-status">
+                  <span class="pilot-lamp" id="lamp-nutA"></span>
+                  <span id="text-nutA">OFF</span>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="sw-nutA" onchange="toggleKontrol('nutA', this.checked)">
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="control-row">
+              <div>
+                <div class="control-label">Pompa Nutrisi B</div>
+                <div class="control-desc" id="desc-nutB">Kontrol manual pompa nutrisi B</div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <div class="pilot-status">
+                  <span class="pilot-lamp" id="lamp-nutB"></span>
+                  <span id="text-nutB">OFF</span>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="sw-nutB" onchange="toggleKontrol('nutB', this.checked)">
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="control-row">
+              <div>
+                <div class="control-label">Pompa pH Up</div>
+                <div class="control-desc" id="desc-phUp">Kontrol manual penaik pH</div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <div class="pilot-status">
+                  <span class="pilot-lamp" id="lamp-phUp"></span>
+                  <span id="text-phUp">OFF</span>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="sw-phUp" onchange="toggleKontrol('phUp', this.checked)">
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="control-row">
+              <div>
+                <div class="control-label">Pompa pH Down</div>
+                <div class="control-desc" id="desc-phDown">Kontrol manual penurun pH</div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <div class="pilot-status">
+                  <span class="pilot-lamp" id="lamp-phDown"></span>
+                  <span id="text-phDown">OFF</span>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="sw-phDown" onchange="toggleKontrol('phDown', this.checked)">
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Penjadwalan Dosing Otomatis -->
+        <div class="schedule-box">
+          <div class="panel-title">⏰ Jadwal Dosing Otomatis Harian</div>
+          <div class="schedule-form">
+            <label class="control-label">Jam:</label>
+            <input type="time" id="sch-jam" value="07:00">
+
+            <label class="control-label">Pompa:</label>
+            <select id="sch-pompa" onchange="toggleScheduleVolumeInputs()">
+              <option value="AB">Nutrisi A &amp; B (Simultan)</option>
+              <option value="A">Nutrisi A</option>
+              <option value="B">Nutrisi B</option>
+              <option value="PH_UP">pH Up</option>
+              <option value="PH_DOWN">pH Down</option>
+            </select>
+
+            <span id="sch-vol-single-wrap" style="display: none; align-items: center; gap: 6px;">
+              <label class="control-label">Vol:</label>
+              <input type="number" id="sch-vol" value="25" min="1" max="500">
+              <span style="font-size: 12px; color: var(--text-muted);">mL</span>
+            </span>
+
+            <span id="sch-vol-ab-wrap" style="display: inline-flex; align-items: center; gap: 6px;">
+              <label class="control-label">A:</label>
+              <input type="number" id="sch-vol-a" value="25" min="1" max="500">
+              <label class="control-label">B:</label>
+              <input type="number" id="sch-vol-b" value="25" min="1" max="500">
+              <span style="font-size: 12px; color: var(--text-muted);">mL</span>
+            </span>
+
+            <button class="btn-add-sch" onclick="tambahJadwal()">+ Tambah Jadwal</button>
+          </div>
+
+          <div class="status-log-box" id="schedule-status-log">
+            Status Penjadwalan: Memuat daftar jadwal dari server...
+          </div>
+
+          <div class="table-container" style="margin-top: 12px; padding: 10px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Jam</th>
+                  <th>Pompa</th>
+                  <th>Volume</th>
+                  <th>Status</th>
+                  <th>Terakhir Jalan</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="schedule-tbody">
+                <tr><td colspan="6">Belum ada jadwal dosing tersimpan.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- HALAMAN 3: RIWAYAT DATA -->
+      <section id="slide3" class="tab-content">
+        <div class="filter-card">
+          <label for="filter-date"><strong>Pilih Tanggal:</strong></label>
+          <input type="date" id="filter-date">
+          <button class="btn-search" onclick="cariRiwayat()">Tampilkan Riwayat</button>
+          <button class="btn-export" onclick="exportCSV()">Export CSV</button>
+        </div>
+
+        <div class="cards-grid" id="history-avg-grid">
+          <div class="card">
+            <h3>Rata-Rata Suhu</h3>
+            <div class="val" id="avg-temp">- °C</div>
+          </div>
+          <div class="card">
+            <h3>Rata-Rata pH</h3>
+            <div class="val" id="avg-ph">-</div>
+          </div>
+          <div class="card">
+            <h3>Rata-Rata EC</h3>
+            <div class="val" id="avg-ec">- mS/cm</div>
+          </div>
+        </div>
+
+        <div class="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th>No</th>
+                <th>Tanggal</th>
+                <th>Jam / Waktu</th>
+                <th>Suhu (°C)</th>
+                <th>pH</th>
+                <th>EC (mS/cm)</th>
+                <th>Status Parameter</th>
+              </tr>
+            </thead>
+            <tbody id="history-tbody">
+              <tr><td colspan="7">Pilih tanggal lalu klik <b>Tampilkan Riwayat</b>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- HALAMAN 4: NOTIFICATION -->
+      <section id="slide4" class="tab-content">
+        <div class="notif-page-grid">
+          <div class="notif-settings-box">
+            <div class="notif-settings-header">
+              <h2 class="notif-settings-title">🔔 Pengaturan Notifikasi</h2>
+              <button class="btn-accent-sm" onclick="kirimTesNotifikasi()">Kirim Tes Notifikasi</button>
+            </div>
+
+            <div class="inline-notif-popup" id="inline-notif-popup">
+              <div class="inline-notif-top">
+                <span class="inline-notif-badge" id="inline-notif-badge">NOTIFIKASI</span>
+                <button class="toast-close" onclick="tutupInlineNotif()" title="Tutup notifikasi" aria-label="Tutup notifikasi">&times;</button>
+              </div>
+              <div class="inline-notif-title" id="inline-notif-title">Judul Notifikasi</div>
+              <div class="inline-notif-msg" id="inline-notif-msg">Isi pesan notifikasi akan tampil di sini.</div>
+              <div class="inline-notif-actions">
+                <span id="inline-notif-time">-</span>
+                <button class="btn-secondary-sm" onclick="tutupInlineNotif()">Sembunyikan</button>
+              </div>
+            </div>
+
+            <div class="control-row">
+              <div>
+                <div class="control-label">Notifikasi Pop-up / Toast</div>
+                <div class="control-desc">Tampilkan notifikasi mengambang &amp; pop-up di halaman ini</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="notif-toast-enabled" checked onchange="simpanPengaturanNotif()">
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="control-row">
+              <div>
+                <div class="control-label">Notifikasi Browser / Desktop</div>
+                <div class="control-desc">Kirim notifikasi sistem operasi (memerlukan izin browser)</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="notif-browser-enabled" onchange="toggleBrowserNotif(this.checked)">
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="control-row">
+              <div>
+                <div class="control-label">Alert Pompa &amp; Dosing</div>
+                <div class="control-desc">Beritahu saat dosing berjalan, jadwal tereksekusi, atau pH Drift Lock aktif</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="notif-pump-enabled" checked onchange="simpanPengaturanNotif()">
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="control-row">
+              <div>
+                <div class="control-label">Alert Parameter Sensor di Luar Batas</div>
+                <div class="control-desc">Beritahu jika Suhu, pH, atau EC keluar dari ambang batas pengaturan</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="notif-sensor-enabled" checked onchange="simpanPengaturanNotif()">
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="control-row">
+              <div>
+                <div class="control-label">Alert Koneksi Server / MQTT</div>
+                <div class="control-desc">Beritahu jika koneksi MQTT Broker terputus atau tersambung kembali</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="notif-conn-enabled" checked onchange="simpanPengaturanNotif()">
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="notif-settings-box">
+            <div class="notif-settings-header">
+              <h2 class="notif-settings-title">📜 Riwayat Notifikasi</h2>
+              <button class="btn-secondary-sm" onclick="bersihkanRiwayatNotif()">Bersihkan</button>
+            </div>
+            <div class="notif-history-list" id="notif-history-list">
+              <div class="notif-log-item">
+                <span>Belum ada notifikasi tercatat.</span>
+                <span class="notif-log-time">-</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- HALAMAN 5: PENGATURAN -->
+      <section id="slide5" class="tab-content">
+        <div class="settings-grid">
+          <div class="notif-settings-box">
+            <div class="notif-settings-header">
+              <h2 class="notif-settings-title">🎯 Ambang Batas Sensor &amp; Dosing</h2>
+            </div>
+
+            <div class="settings-field-row">
+              <div>
+                <div class="control-label">Suhu Air (°C)</div>
+                <div class="control-desc">Batas aman suhu larutan nutrisi</div>
+              </div>
+              <div class="settings-range-inputs">
+                <span>Min</span>
+                <input type="number" id="set-temp-min" step="0.5" value="20">
+                <span>Max</span>
+                <input type="number" id="set-temp-max" step="0.5" value="30">
+              </div>
+            </div>
+
+            <div class="settings-field-row">
+              <div>
+                <div class="control-label">Nilai pH</div>
+                <div class="control-desc">Target rentang pH larutan</div>
+              </div>
+              <div class="settings-range-inputs">
+                <span>Min</span>
+                <input type="number" id="set-ph-min" step="0.1" value="5.5">
+                <span>Max</span>
+                <input type="number" id="set-ph-max" step="0.1" value="6.8">
+              </div>
+            </div>
+
+            <div class="settings-field-row">
+              <div>
+                <div class="control-label">Pekatan EC (mS/cm)</div>
+                <div class="control-desc">Target rentang konduktivitas nutrisi</div>
+              </div>
+              <div class="settings-range-inputs">
+                <span>Min</span>
+                <input type="number" id="set-ec-min" step="0.1" value="1.0">
+                <span>Max</span>
+                <input type="number" id="set-ec-max" step="0.1" value="3.0">
+              </div>
+            </div>
+
+            <div class="settings-field-row">
+              <div>
+                <div class="control-label">Batas Aman pH Drift Lock</div>
+                <div class="control-desc">Mengunci dosing pH Up/Down jika pH di luar rentang ini</div>
+              </div>
+              <div class="settings-range-inputs">
+                <span>Min</span>
+                <input type="number" id="set-drift-min" step="0.1" value="5.5">
+                <span>Max</span>
+                <input type="number" id="set-drift-max" step="0.1" value="6.8">
+              </div>
+            </div>
+
+            <div class="settings-field-row">
+              <div>
+                <div class="control-label">Maksimum Volume Dosing (mL)</div>
+                <div class="control-desc">Batas atas volume sekali dosing (1 – 500 mL)</div>
+              </div>
+              <div class="settings-range-inputs">
+                <input type="number" id="set-max-vol" min="1" max="500" value="500">
+                <span>mL</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="notif-settings-box">
+            <div class="notif-settings-header">
+              <h2 class="notif-settings-title">🍈 Acuan Parameter per Fase Tanaman</h2>
+              <button class="btn-secondary-sm" onclick="resetAcuanSemuaFase()">Reset Default Fase</button>
+            </div>
+
+            <div style="margin-bottom: 10px;">
+              <label class="control-label" for="set-phase-target">Pilih Fase yang Diatur</label>
+              <select class="settings-select" id="set-phase-target" onchange="loadPhaseEditorForm()">
+                <option value="BIBIT">Fase Bibit / Semai</option>
+                <option value="VEGETATIF">Fase Vegetatif</option>
+                <option value="PEMBUNGAAN_PEMBUAHAN">Fase Pembungaan &amp; Pembuahan</option>
+                <option value="PEMBESARAN_PANEN" selected>Fase Pembesaran &amp; Pematangan Buah</option>
+              </select>
+            </div>
+
+            <div class="settings-field-row">
+              <div>
+                <div class="control-label">Acuan pH Fase</div>
+                <div class="control-desc">Rentang pH ideal fase ini</div>
+              </div>
+              <div class="settings-range-inputs">
+                <span>Min</span>
+                <input type="number" id="set-phase-ph-min" step="0.1" value="5.8">
+                <span>Max</span>
+                <input type="number" id="set-phase-ph-max" step="0.1" value="6.8">
+              </div>
+            </div>
+
+            <div class="settings-field-row">
+              <div>
+                <div class="control-label">Acuan EC Fase (mS/cm)</div>
+                <div class="control-desc">Rentang kepekatan nutrisi fase ini</div>
+              </div>
+              <div class="settings-range-inputs">
+                <span>Min</span>
+                <input type="number" id="set-phase-ec-min" step="0.1" value="2.2">
+                <span>Max</span>
+                <input type="number" id="set-phase-ec-max" step="0.1" value="2.8">
+              </div>
+            </div>
+
+            <div class="settings-field-row">
+              <div>
+                <div class="control-label">Acuan Suhu Air (°C)</div>
+                <div class="control-desc">Rentang suhu air fase ini</div>
+              </div>
+              <div class="settings-range-inputs">
+                <span>Min</span>
+                <input type="number" id="set-phase-temp-min" step="0.5" value="22">
+                <span>Max</span>
+                <input type="number" id="set-phase-temp-max" step="0.5" value="30">
+              </div>
+            </div>
+
+            <div style="margin-top: 8px;">
+              <label class="control-label" for="set-phase-hst-range">Label Rentang Umur / HST</label>
+              <input type="text" class="settings-text-input" id="set-phase-hst-range" placeholder="Contoh: HST 46 – Panen">
+            </div>
+
+            <div style="margin-top: 8px;">
+              <label class="control-label" for="set-phase-summary">Ringkasan Panduan Fase</label>
+              <input type="text" class="settings-text-input" id="set-phase-summary" placeholder="Ringkasan perawatan & pemantauan fase...">
+            </div>
+          </div>
+
+          <div class="notif-settings-box">
+            <div class="notif-settings-header">
+              <h2 class="notif-settings-title">🌱 Identitas Perangkat &amp; Catatan Lapangan</h2>
+            </div>
+
+            <div style="margin-bottom: 12px;">
+              <label class="control-label" for="set-device-id">ID Perangkat / Controller</label>
+              <input type="text" class="settings-text-input" id="set-device-id" value="ESP32-MELON-01">
+            </div>
+
+            <div style="margin-bottom: 12px;">
+              <label class="control-label" for="set-farm-location">Lokasi Kebun / Greenhouse</label>
+              <input type="text" class="settings-text-input" id="set-farm-location" value="Kebun Mitra Cocopeat">
+            </div>
+
+            <div style="margin-bottom: 12px;">
+              <label class="control-label" for="set-pump-note">Catatan Enklosur Pompa &amp; Proteksi EMI</label>
+              <input type="text" class="settings-text-input" id="set-pump-note">
+            </div>
+
+            <div>
+              <label class="control-label" for="set-calib-note">Catatan Kalibrasi Sensor</label>
+              <input type="text" class="settings-text-input" id="set-calib-note">
+            </div>
+
+            <div class="settings-actions">
+              <button class="btn-add-sch" onclick="simpanPengaturanSistem()">Simpan Pengaturan</button>
+              <button class="btn-secondary-sm" onclick="muatUlangPengaturanSistem()">Muat Ulang dari Server</button>
+            </div>
+
+            <div class="status-log-box" id="settings-status-log" style="margin-top: 12px;">
+              <span id="settings-status-msg">Siap</span> (Terakhir diperbarui: <span id="settings-updated-at">-</span>)
+            </div>
+          </div>
+
+          <div class="notif-settings-box">
+            <div class="notif-settings-header">
+              <h2 class="notif-settings-title">🔐 Keamanan Akun Login</h2>
+            </div>
+
+            <form onsubmit="simpanKredensialAkun(event)">
+              <div style="margin-bottom: 12px;">
+                <label class="control-label" for="set-new-username">Username Baru</label>
+                <input type="text" class="settings-text-input" id="set-new-username" placeholder="Minimal 3 karakter" required autocomplete="username">
+              </div>
+
+              <div style="margin-bottom: 12px;">
+                <label class="control-label" for="set-current-password">Password Saat Ini</label>
+                <input type="password" class="settings-text-input" id="set-current-password" placeholder="Masukkan password aktif" required autocomplete="current-password">
+              </div>
+
+              <div style="margin-bottom: 12px;">
+                <label class="control-label" for="set-new-password">Password Baru</label>
+                <input type="password" class="settings-text-input" id="set-new-password" placeholder="Minimal 6 karakter" required autocomplete="new-password">
+              </div>
+
+              <div style="margin-bottom: 12px;">
+                <label class="control-label" for="set-confirm-password">Konfirmasi Password Baru</label>
+                <input type="password" class="settings-text-input" id="set-confirm-password" placeholder="Ulangi password baru" required autocomplete="new-password">
+              </div>
+
+              <div class="settings-actions">
+                <button type="submit" class="btn-dosing" id="btn-save-credentials">Simpan Username &amp; Password</button>
+              </div>
+
+              <div class="status-log-box" id="account-security-log" style="margin-top: 12px;">
+                Setelah kredensial diperbarui, sesi akan dialihkan ke halaman login.
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
