@@ -86,6 +86,14 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+async function safeParseJson(res) {
+  try {
+    return await res.json();
+  } catch (e) {
+    return null;
+  }
+}
+
 let customPhaseProfiles = cloneDefaultPhases();
 let currentPhaseState = {
   phaseKey: 'VEGETATIF',
@@ -154,7 +162,9 @@ function checkLoginState() {
 }
 
 async function handleLogin(event) {
-  event.preventDefault();
+  if (event && typeof event.preventDefault === 'function') {
+    event.preventDefault();
+  }
   const usernameEl = document.getElementById('login-username');
   const passwordEl = document.getElementById('login-password');
   const errEl = document.getElementById('login-error-msg');
@@ -175,9 +185,9 @@ async function handleLogin(event) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password })
     });
-    const data = await res.json();
+    const data = await safeParseJson(res);
 
-    if (res.ok && data.ok) {
+    if (res.ok && data && data.ok) {
       sessionStorage.setItem(LOGIN_FLAG_KEY, 'true');
       checkLoginState();
       if (passwordEl) passwordEl.value = '';
@@ -193,6 +203,7 @@ async function handleLogin(event) {
       btn.textContent = 'Masuk';
     }
   }
+  return false;
 }
 
 function handleLogout() {
@@ -201,7 +212,9 @@ function handleLogout() {
 }
 
 async function simpanKredensialAkun(event) {
-  event.preventDefault();
+  if (event && typeof event.preventDefault === 'function') {
+    event.preventDefault();
+  }
 
   const newUsername = (document.getElementById('set-new-username')?.value || '').trim();
   const currentPassword = document.getElementById('set-current-password')?.value || '';
@@ -236,16 +249,19 @@ async function simpanKredensialAkun(event) {
         newPassword
       })
     });
-    const data = await res.json();
+    const data = await safeParseJson(res);
 
-    if (res.ok && data.ok) {
+    if (res.ok && data && data.ok) {
       if (logEl) {
         logEl.textContent = data.message || 'Username dan password berhasil diperbarui. Mengalihkan ke halaman login...';
       }
       triggerNotification('info', 'Keamanan Akun', 'Username dan password berhasil diperbarui.', 'info');
-      document.getElementById('set-current-password').value = '';
-      document.getElementById('set-new-password').value = '';
-      document.getElementById('set-confirm-password').value = '';
+      const curPassEl = document.getElementById('set-current-password');
+      const newPassEl = document.getElementById('set-new-password');
+      const confPassEl = document.getElementById('set-confirm-password');
+      if (curPassEl) curPassEl.value = '';
+      if (newPassEl) newPassEl.value = '';
+      if (confPassEl) confPassEl.value = '';
 
       setTimeout(() => {
         handleLogout();
@@ -381,13 +397,9 @@ async function toggleBrowserNotif(checked) {
     simpanPengaturanNotif();
   } else if (Notification.permission !== 'denied') {
     const permission = await Notification.requestPermission();
-    if (permission === 'granted') {
-      simpanPengaturanNotif();
-    } else {
-      const el = document.getElementById('notif-browser-enabled');
-      if (el) el.checked = false;
-      simpanPengaturanNotif();
-    }
+    const el = document.getElementById('notif-browser-enabled');
+    if (el) el.checked = permission === 'granted';
+    simpanPengaturanNotif();
   } else {
     alert('Izin notifikasi browser diblokir. Aktifkan lewat pengaturan situs di browser.');
     const el = document.getElementById('notif-browser-enabled');
@@ -534,7 +546,6 @@ function parseValidSoil(raw) {
   return Number.isFinite(num) && num >= 0 && num <= 100 ? num : NaN;
 }
 
-// ESP Identifikasi mengirim -999.0f jika pembacaan DHT22 gagal (NaN)
 function parseValidTemp(raw) {
   if (raw === undefined || raw === null || raw === '') return NaN;
   const num = Number(raw);
@@ -897,7 +908,7 @@ function cekParameterQrDariUrl() {
   const blok = (params.get('blok') || params.get('zone') || '').trim();
 
   if (tab === 'identifikasi' || plantId) {
-    const btnIdentifikasi = document.querySelector(`.tab-btn[onclick*="slide6"]`);
+    const btnIdentifikasi = document.querySelector('.tab-btn[data-tab="slide6"]');
     openTab('slide6', btnIdentifikasi, 'Identifikasi Tanaman');
 
     const codeInput = document.getElementById('plant-code-input');
@@ -1010,14 +1021,19 @@ function loadPhaseEditorForm() {
   const key = targetEl.value;
   const prof = getActivePhaseProfile(key);
 
-  document.getElementById('set-phase-ph-min').value = prof.phMin ?? 5.5;
-  document.getElementById('set-phase-ph-max').value = prof.phMax ?? 6.5;
-  document.getElementById('set-phase-ec-min').value = prof.ecMin ?? 1.5;
-  document.getElementById('set-phase-ec-max').value = prof.ecMax ?? 2.2;
-  document.getElementById('set-phase-temp-min').value = prof.tempMin ?? 22;
-  document.getElementById('set-phase-temp-max').value = prof.tempMax ?? 29;
-  document.getElementById('set-phase-hst-range').value = prof.hstRange || '';
-  document.getElementById('set-phase-summary').value = prof.summary || '';
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val;
+  };
+
+  setVal('set-phase-ph-min', prof.phMin ?? 5.5);
+  setVal('set-phase-ph-max', prof.phMax ?? 6.5);
+  setVal('set-phase-ec-min', prof.ecMin ?? 1.5);
+  setVal('set-phase-ec-max', prof.ecMax ?? 2.2);
+  setVal('set-phase-temp-min', prof.tempMin ?? 22);
+  setVal('set-phase-temp-max', prof.tempMax ?? 29);
+  setVal('set-phase-hst-range', prof.hstRange || '');
+  setVal('set-phase-summary', prof.summary || '');
 }
 
 function applyPhaseEditorChanges(persistToStorage = true) {
@@ -1026,14 +1042,14 @@ function applyPhaseEditorChanges(persistToStorage = true) {
   const key = targetEl.value;
   const base = getActivePhaseProfile(key);
 
-  const phMinRaw = parseFloat(document.getElementById('set-phase-ph-min').value);
-  const phMaxRaw = parseFloat(document.getElementById('set-phase-ph-max').value);
-  const ecMinRaw = parseFloat(document.getElementById('set-phase-ec-min').value);
-  const ecMaxRaw = parseFloat(document.getElementById('set-phase-ec-max').value);
-  const tempMinRaw = parseFloat(document.getElementById('set-phase-temp-min').value);
-  const tempMaxRaw = parseFloat(document.getElementById('set-phase-temp-max').value);
-  const hstRangeVal = document.getElementById('set-phase-hst-range').value.trim();
-  const summaryVal = document.getElementById('set-phase-summary').value.trim();
+  const phMinRaw = parseFloat(document.getElementById('set-phase-ph-min')?.value);
+  const phMaxRaw = parseFloat(document.getElementById('set-phase-ph-max')?.value);
+  const ecMinRaw = parseFloat(document.getElementById('set-phase-ec-min')?.value);
+  const ecMaxRaw = parseFloat(document.getElementById('set-phase-ec-max')?.value);
+  const tempMinRaw = parseFloat(document.getElementById('set-phase-temp-min')?.value);
+  const tempMaxRaw = parseFloat(document.getElementById('set-phase-temp-max')?.value);
+  const hstRangeVal = (document.getElementById('set-phase-hst-range')?.value || '').trim();
+  const summaryVal = (document.getElementById('set-phase-summary')?.value || '').trim();
 
   customPhaseProfiles[key] = {
     ...base,
@@ -1085,11 +1101,15 @@ function previewPhaseGuide() {
   const key = document.getElementById('phase-select')?.value;
   if (!key) return;
   const prof = getActivePhaseProfile(key);
-  document.getElementById('phase-summary-text').textContent = prof.summary;
-  document.getElementById('phase-hst-range').textContent = prof.hstRange;
-  document.getElementById('phase-ph-guide').textContent = prof.phGuide;
-  document.getElementById('phase-ec-guide').textContent = prof.ecGuide;
-  document.getElementById('phase-temp-guide').textContent = prof.tempGuide;
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  setText('phase-summary-text', prof.summary);
+  setText('phase-hst-range', prof.hstRange);
+  setText('phase-ph-guide', prof.phGuide);
+  setText('phase-ec-guide', prof.ecGuide);
+  setText('phase-temp-guide', prof.tempGuide);
 }
 
 function renderCropPhaseState(payload) {
@@ -1132,10 +1152,10 @@ function renderCropPhaseState(payload) {
 }
 
 function simpanFaseTanaman() {
-  const phaseKey = document.getElementById('phase-select').value;
-  const hss = Number(document.getElementById('phase-hss-input').value);
-  const hst = Number(document.getElementById('phase-hst-input').value);
-  const notes = document.getElementById('phase-notes-input').value.trim();
+  const phaseKey = document.getElementById('phase-select')?.value || 'VEGETATIF';
+  const hss = Number(document.getElementById('phase-hss-input')?.value || 0);
+  const hst = Number(document.getElementById('phase-hst-input')?.value || 0);
+  const notes = (document.getElementById('phase-notes-input')?.value || '').trim();
 
   socket.emit('updateCropPhase', { phaseKey, hss, hst, notes });
 }
@@ -1243,19 +1263,19 @@ function simpanPengaturanSistem() {
   applyPhaseEditorChanges(true);
 
   const payload = {
-    tempMin: Number(document.getElementById('set-temp-min').value),
-    tempMax: Number(document.getElementById('set-temp-max').value),
-    phMin: Number(document.getElementById('set-ph-min').value),
-    phMax: Number(document.getElementById('set-ph-max').value),
-    ecMin: Number(document.getElementById('set-ec-min').value),
-    ecMax: Number(document.getElementById('set-ec-max').value),
-    phDriftMinSafe: Number(document.getElementById('set-drift-min').value),
-    phDriftMaxSafe: Number(document.getElementById('set-drift-max').value),
-    maxDosingVolume: Number(document.getElementById('set-max-vol').value),
-    deviceId: document.getElementById('set-device-id').value.trim(),
-    farmLocation: document.getElementById('set-farm-location').value.trim(),
-    pumpEnclosureNote: document.getElementById('set-pump-note').value.trim(),
-    calibrationNote: document.getElementById('set-calib-note').value.trim(),
+    tempMin: Number(document.getElementById('set-temp-min')?.value),
+    tempMax: Number(document.getElementById('set-temp-max')?.value),
+    phMin: Number(document.getElementById('set-ph-min')?.value),
+    phMax: Number(document.getElementById('set-ph-max')?.value),
+    ecMin: Number(document.getElementById('set-ec-min')?.value),
+    ecMax: Number(document.getElementById('set-ec-max')?.value),
+    phDriftMinSafe: Number(document.getElementById('set-drift-min')?.value),
+    phDriftMaxSafe: Number(document.getElementById('set-drift-max')?.value),
+    maxDosingVolume: Number(document.getElementById('set-max-vol')?.value),
+    deviceId: (document.getElementById('set-device-id')?.value || '').trim(),
+    farmLocation: (document.getElementById('set-farm-location')?.value || '').trim(),
+    pumpEnclosureNote: (document.getElementById('set-pump-note')?.value || '').trim(),
+    calibrationNote: (document.getElementById('set-calib-note')?.value || '').trim(),
     phaseProfiles: customPhaseProfiles
   };
 
@@ -1598,7 +1618,7 @@ function kirimDosing(pompa) {
     'PH_UP': 'vol-ph-up',
     'PH_DOWN': 'vol-ph-down'
   };
-  const vol = Number(document.getElementById(inputMap[pompa]).value);
+  const vol = Number(document.getElementById(inputMap[pompa])?.value);
   if (!Number.isFinite(vol) || vol <= 0 || vol > maxVol) {
     alert(`Masukkan volume dosing antara 1 hingga ${maxVol} mL.`);
     return;
@@ -1612,8 +1632,8 @@ function kirimDosing(pompa) {
 
 function kirimDosingSimultanAB() {
   const maxVol = activeThresholds.maxDosingVolume || 500;
-  const volA = Number(document.getElementById('vol-a').value);
-  const volB = Number(document.getElementById('vol-b').value);
+  const volA = Number(document.getElementById('vol-a')?.value);
+  const volB = Number(document.getElementById('vol-b')?.value);
   if (!Number.isFinite(volA) || !Number.isFinite(volB) || volA <= 0 || volB <= 0 || volA > maxVol || volB > maxVol) {
     alert(`Masukkan volume Nutrisi A dan B antara 1 hingga ${maxVol} mL.`);
     return;
@@ -1663,8 +1683,8 @@ function toggleScheduleVolumeInputs() {
 
 function tambahJadwal() {
   const maxVol = activeThresholds.maxDosingVolume || 500;
-  const jam = document.getElementById('sch-jam').value;
-  const pompa = document.getElementById('sch-pompa').value;
+  const jam = document.getElementById('sch-jam')?.value;
+  const pompa = document.getElementById('sch-pompa')?.value;
 
   if (!jam) {
     alert('Pilih jam jadwal terlebih dahulu.');
@@ -1672,15 +1692,15 @@ function tambahJadwal() {
   }
 
   if (pompa === 'AB') {
-    const volumeA = Number(document.getElementById('sch-vol-a').value);
-    const volumeB = Number(document.getElementById('sch-vol-b').value);
+    const volumeA = Number(document.getElementById('sch-vol-a')?.value);
+    const volumeB = Number(document.getElementById('sch-vol-b')?.value);
     if (!Number.isFinite(volumeA) || !Number.isFinite(volumeB) || volumeA <= 0 || volumeB <= 0 || volumeA > maxVol || volumeB > maxVol) {
       alert(`Volume Nutrisi A dan B harus antara 1 hingga ${maxVol} mL.`);
       return;
     }
     socket.emit('addSchedule', { jam, pompa, volumeA, volumeB });
   } else {
-    const volume = Number(document.getElementById('sch-vol').value);
+    const volume = Number(document.getElementById('sch-vol')?.value);
     if (!Number.isFinite(volume) || volume <= 0 || volume > maxVol) {
       alert(`Volume harus antara 1 hingga ${maxVol} mL.`);
       return;

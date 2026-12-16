@@ -1129,7 +1129,7 @@
         </div>
       </div>
 
-      <form onsubmit="handleLogin(event)">
+      <form id="login-form" onsubmit="return onLoginFormSubmit(event)">
         <div class="login-field">
           <label for="login-username">Username</label>
           <input type="text" id="login-username" placeholder="Masukkan username" required autocomplete="username">
@@ -1971,6 +1971,19 @@
     </main>
   </div>
 
-  <script src="/app.js?v=20261216-3"></script>
+  <script>
+    function onLoginFormSubmit(event) {
+      if (event) event.preventDefault();
+      if (typeof window.handleLogin === 'function') {
+        return window.handleLogin(event);
+      }
+      var errEl = document.getElementById('login-error-msg');
+      if (errEl) {
+        errEl.textContent = 'Fungsi login belum termuat. Pastikan app.js versi terbaru sudah diunggah.';
+      }
+      return false;
+    }
+  </script>
+  <script src="/app.js?v=20261216-4"></script>
 </body>
 </html>
