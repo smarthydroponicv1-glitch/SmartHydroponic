@@ -5,6 +5,7 @@ const LOGIN_FLAG_KEY = 'hydroponic_logged_in_v1';
 const PHASE_PROFILES_STORAGE_KEY = 'hydroponic_custom_phase_profiles_v1';
 const NOTIF_SETTINGS_KEY = 'hydroponic_notif_settings_v1';
 const MAX_DATA_POINTS = 20;
+const HISTORY_PAGE_SIZE = 200;
 
 const DEFAULT_PHASE_PROFILES = {
   BIBIT: {
@@ -76,6 +77,15 @@ function cloneDefaultPhases() {
   return JSON.parse(JSON.stringify(DEFAULT_PHASE_PROFILES));
 }
 
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 let customPhaseProfiles = cloneDefaultPhases();
 let currentPhaseState = {
   phaseKey: 'VEGETATIF',
@@ -92,10 +102,23 @@ let activeThresholds = {
   phMax: 6.8,
   ecMin: 1.0,
   ecMax: 3.0,
+  phDriftMinSafe: 5.5,
+  phDriftMaxSafe: 6.8,
   maxDosingVolume: 500
 };
 
+let lastSensorPayload = null;
+
 let lastHistoryRows = [];
+let historyState = {
+  date: '',
+  page: 1,
+  pageSize: HISTORY_PAGE_SIZE,
+  totalRows: 0,
+  offset: 0,
+  averages: null
+};
+
 let lastSensorAlertKey = '';
 let lastSensorAlertAt = 0;
 
@@ -115,6 +138,11 @@ let notifSettings = {
   sensorEnabled: true,
   connEnabled: true
 };
+
+// --- State Identifikasi Tanaman (QR + Soil Moisture + DHT via ESP-NOW -> MQTT) ---
+let selectedPlantId = '';
+let plantSensorCache = {};
+let plantIdHistory = [];
 
 // --- Login & Keamanan Akun ---
 function checkLoginState() {
@@ -153,6 +181,7 @@ async function handleLogin(event) {
       sessionStorage.setItem(LOGIN_FLAG_KEY, 'true');
       checkLoginState();
       if (passwordEl) passwordEl.value = '';
+      cekParameterQrDariUrl();
     } else if (errEl) {
       errEl.textContent = (data && data.message) || 'Username atau password salah.';
     }
@@ -288,6 +317,11 @@ function openTab(tabId, btnElement, headingTitle) {
   } else if (tabId === 'slide5') {
     loadPhaseEditorForm();
     socket.emit('getSystemSettings');
+  } else if (tabId === 'slide6') {
+    renderPlantNodesList();
+    if (selectedPlantId) {
+      renderPlantDetailCard(selectedPlantId);
+    }
   }
 
   if (window.innerWidth <= 900) {
@@ -381,10 +415,10 @@ function renderNotifHistory() {
   listEl.innerHTML = notifLogs.map(item => `
     <div class="notif-log-item">
       <div>
-        <strong>${item.title}</strong>
-        <div class="control-desc">${item.message}</div>
+        <strong>${escapeHtml(item.title)}</strong>
+        <div class="control-desc">${escapeHtml(item.message)}</div>
       </div>
-      <span class="notif-log-time">${item.time}</span>
+      <span class="notif-log-time">${escapeHtml(item.time)}</span>
     </div>
   `).join('');
 }
@@ -439,8 +473,8 @@ function kirimTesNotifikasi() {
     toast.className = 'toast-item info';
     toast.innerHTML = `
       <div>
-        <div class="toast-title">${title}</div>
-        <div class="toast-msg">${msg}</div>
+        <div class="toast-title">${escapeHtml(title)}</div>
+        <div class="toast-msg">${escapeHtml(msg)}</div>
       </div>
       <button class="toast-close" onclick="this.parentElement.remove()">&times;</button>
     `;
@@ -478,8 +512,8 @@ function triggerNotification(category, title, message, type = 'info') {
       toast.className = `toast-item ${type}`;
       toast.innerHTML = `
         <div>
-          <div class="toast-title">${title}</div>
-          <div class="toast-msg">${message}</div>
+          <div class="toast-title">${escapeHtml(title)}</div>
+          <div class="toast-msg">${escapeHtml(message)}</div>
         </div>
         <button class="toast-close" onclick="this.parentElement.remove()">&times;</button>
       `;
@@ -492,6 +526,437 @@ function triggerNotification(category, title, message, type = 'info') {
     try { new Notification(title, { body: message }); } catch (e) {}
   }
 }
+
+// --- Identifikasi Tanaman (QR Code + Soil Moisture + DHT via ESP-NOW -> MQTT) ---
+function parseValidSoil(raw) {
+  if (raw === undefined || raw === null || raw === '') return NaN;
+  const num = Number(raw);
+  return Number.isFinite(num) && num >= 0 && num <= 100 ? num : NaN;
+}
+
+// ESP Identifikasi mengirim -999.0f jika pembacaan DHT22 gagal (NaN)
+function parseValidTemp(raw) {
+  if (raw === undefined || raw === null || raw === '') return NaN;
+  const num = Number(raw);
+  return Number.isFinite(num) && num > -100 && num < 100 ? num : NaN;
+}
+
+function parseValidHum(raw) {
+  if (raw === undefined || raw === null || raw === '') return NaN;
+  const num = Number(raw);
+  return Number.isFinite(num) && num >= 0 && num <= 100 ? num : NaN;
+}
+
+function parseServerTimestampToMs(rawTs) {
+  if (typeof rawTs === 'number' && Number.isFinite(rawTs)) return rawTs;
+  if (typeof rawTs !== 'string' || !rawTs.trim()) return NaN;
+  const isoCandidate = rawTs.trim().replace(' ', 'T');
+  const ms = Date.parse(isoCandidate);
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+function normalizePlantPayload(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const id = String(payload.id ?? payload.plantId ?? payload.kode ?? payload.code ?? '').trim();
+  if (!id) return null;
+
+  const rawSoil = payload.soilMoisture ?? payload.soil;
+  const rawTemp = payload.suhuUdara ?? payload.suhu ?? payload.temp;
+  const rawHum = payload.kelembapanUdara ?? payload.kelembapan ?? payload.humidity ?? payload.hum;
+  const serverMs = parseServerTimestampToMs(payload.lastSeenAt ?? payload.timestamp);
+
+  return {
+    id,
+    blok: String(payload.blok ?? payload.zone ?? 'Blok A - Jalur 1').trim() || 'Blok A - Jalur 1',
+    soilMoisture: parseValidSoil(rawSoil),
+    suhuUdara: parseValidTemp(rawTemp),
+    kelembapanUdara: parseValidHum(rawHum),
+    timestamp: payload.timestamp || payload.waktu || new Date().toLocaleTimeString('id-ID'),
+    receivedAtMs: Number.isFinite(serverMs) ? Math.min(Date.now(), serverMs) : Date.now()
+  };
+}
+
+function getNodeFreshnessStatus(receivedAtMs) {
+  if (!receivedAtMs) {
+    return { label: 'Menunggu Node', ageText: '-', level: 'idle' };
+  }
+  const ageSec = Math.max(0, Math.floor((Date.now() - Number(receivedAtMs)) / 1000));
+  const ageText = ageSec < 60
+    ? `${ageSec} dtk lalu`
+    : `${Math.floor(ageSec / 60)} mnt ${ageSec % 60} dtk lalu`;
+
+  if (ageSec <= 15) {
+    return { label: 'Live (ESP-NOW)', ageText, level: 'live' };
+  }
+  if (ageSec <= 30) {
+    return { label: 'Jeda / Delay', ageText, level: 'warn' };
+  }
+  return { label: 'Basi / Node Off', ageText, level: 'stale' };
+}
+
+function getSoilMoistureStatus(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return { text: 'Menunggu data', isAlert: false };
+  if (num < 40) return { text: 'Kering (Perlu Siram)', isAlert: true };
+  if (num > 80) return { text: 'Terlalu Basah', isAlert: true };
+  return { text: 'Ideal / Lembap', isAlert: false };
+}
+
+function getPlantActionAdvice(plantId, data) {
+  const prof = getActivePhaseProfile(currentPhaseState.phaseKey || 'VEGETATIF');
+  const phaseInfo = `Fase ${prof.label} (${prof.hstRange} • Acuan pH ${prof.phGuide}, EC ${prof.ecGuide}).`;
+
+  if (!plantId) {
+    return 'Scan QR atau masukkan ID tanaman untuk melihat saran kondisi titik tanam.';
+  }
+  if (!data || !Number.isFinite(Number(data.soilMoisture))) {
+    return `Menunggu data Soil Moisture & DHT untuk ${plantId}. ${phaseInfo}`;
+  }
+
+  const soil = Number(data.soilMoisture);
+  const dhtErrNote = (!Number.isFinite(Number(data.suhuUdara)) || !Number.isFinite(Number(data.kelembapanUdara)))
+    ? ' Catatan: sensor DHT22 sedang bermasalah/NaN pada node, periksa kabel GPIO4/VCC.'
+    : '';
+
+  if (soil < 40) {
+    return `Media ${plantId} terdeteksi kering (${soil.toFixed(1)}%). Periksa aliran/drip ke titik tanam; ${phaseInfo}${dhtErrNote}`;
+  }
+  if (soil > 80) {
+    return `Media ${plantId} terlalu basah (${soil.toFixed(1)}%). Cek drainase media/cocopeat agar akar tidak jenuh air; ${phaseInfo}${dhtErrNote}`;
+  }
+  return `Kelembapan media ${plantId} dalam rentang ideal (${soil.toFixed(1)}%). ${phaseInfo}${dhtErrNote}`;
+}
+
+function findCachedPlant(plantId) {
+  if (!plantId) return null;
+  if (plantSensorCache[plantId]) return plantSensorCache[plantId];
+  const target = String(plantId).toUpperCase();
+  const matchedKey = Object.keys(plantSensorCache).find(k => k.toUpperCase() === target);
+  return matchedKey ? plantSensorCache[matchedKey] : null;
+}
+
+function getAllUniqueCachedPlants() {
+  const seen = new Set();
+  const list = [];
+
+  Object.values(plantSensorCache).forEach((item) => {
+    if (!item || !item.id) return;
+    const upper = String(item.id).toUpperCase();
+    if (seen.has(upper)) return;
+    seen.add(upper);
+    list.push(item);
+  });
+
+  return list.sort((a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
+}
+
+function renderPlantNodesList() {
+  const listEl = document.getElementById('plant-nodes-list');
+  if (!listEl) return;
+
+  const nodes = getAllUniqueCachedPlants();
+  if (nodes.length === 0) {
+    listEl.innerHTML = `<div class="notif-log-item"><span>Belum ada node tanaman terdeteksi (contoh: MLN-A01, MLN-A02).</span><span class="notif-log-time">-</span></div>`;
+    return;
+  }
+
+  listEl.innerHTML = nodes.map((node) => {
+    const isActive = Boolean(selectedPlantId && String(selectedPlantId).toUpperCase() === String(node.id).toUpperCase());
+    const soilText = Number.isFinite(Number(node.soilMoisture)) ? `${Number(node.soilMoisture).toFixed(1)}%` : '-';
+    const tempText = Number.isFinite(Number(node.suhuUdara)) ? `${Number(node.suhuUdara).toFixed(1)}°C` : 'DHT ERR';
+    const humText = Number.isFinite(Number(node.kelembapanUdara)) ? `${Number(node.kelembapanUdara).toFixed(1)}%` : 'DHT ERR';
+    const st = getSoilMoistureStatus(node.soilMoisture);
+    const fresh = getNodeFreshnessStatus(node.receivedAtMs);
+    const freshCls = fresh.level === 'live'
+      ? 'param-status-normal'
+      : (fresh.level === 'warn' || fresh.level === 'stale' ? 'param-status-alert' : '');
+
+    return `
+      <div class="notif-log-item" style="cursor:pointer; ${isActive ? 'background: var(--accent-soft); border-radius: 8px;' : ''}" onclick="pilihDariRiwayatTanaman('${escapeHtml(node.id)}', '${escapeHtml(node.blok)}')">
+        <div>
+          <strong>${escapeHtml(node.id)}</strong>${isActive ? ' <span class="param-status-normal">(Aktif)</span>' : ''}
+          <span class="control-desc">(${escapeHtml(node.blok)})</span>
+          <div class="control-desc">Soil: <strong>${escapeHtml(soilText)}</strong> (${escapeHtml(st.text)}) • DHT: ${escapeHtml(tempText)} / ${escapeHtml(humText)}</div>
+        </div>
+        <div style="text-align:right;">
+          <div class="${freshCls}" style="font-size:11.5px;">${escapeHtml(fresh.label)}</div>
+          <span class="notif-log-time">${escapeHtml(fresh.ageText)}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function upsertPlantIdHistory(entry) {
+  if (!entry || !entry.code) return;
+  plantIdHistory = plantIdHistory.filter(
+    item => String(item.code).toUpperCase() !== String(entry.code).toUpperCase()
+  );
+  plantIdHistory.unshift(entry);
+  if (plantIdHistory.length > 30) plantIdHistory.pop();
+  renderPlantIdHistory();
+}
+
+function updatePlantFreshnessBadge(data) {
+  const freshEl = document.getElementById('plant-node-freshness');
+  if (!freshEl) return;
+
+  const status = getNodeFreshnessStatus(data && data.receivedAtMs);
+  freshEl.textContent = data && data.receivedAtMs
+    ? `${status.label} (${status.ageText})`
+    : status.label;
+
+  if (status.level === 'live') {
+    freshEl.className = 'param-status-normal';
+  } else if (status.level === 'warn' || status.level === 'stale') {
+    freshEl.className = 'param-status-alert';
+  } else {
+    freshEl.className = '';
+  }
+}
+
+function renderPlantDetailCard(plantId, fallbackZone = '-') {
+  const data = findCachedPlant(plantId);
+  const selectedZone = document.getElementById('plant-zone-select')?.value || '';
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+
+  setText('plant-detail-code', plantId || '-');
+
+  const resolvedZone = (data && data.blok) ? data.blok : (fallbackZone || '-');
+  const zoneMismatch = Boolean(
+    data && data.blok && selectedZone &&
+    String(data.blok).trim().toLowerCase() !== String(selectedZone).trim().toLowerCase()
+  );
+  setText('plant-detail-zone', zoneMismatch ? `${resolvedZone} (Pilihan: ${selectedZone})` : resolvedZone);
+
+  const soilEl = document.getElementById('plant-soil-moisture');
+  const soilStatusEl = document.getElementById('plant-soil-status');
+  const dhtTempEl = document.getElementById('plant-dht-temp');
+  const dhtHumEl = document.getElementById('plant-dht-hum');
+  const updatedEl = document.getElementById('plant-detail-time');
+  const summaryEl = document.getElementById('plant-detail-summary');
+  const adviceEl = document.getElementById('plant-dosing-context');
+
+  updatePlantFreshnessBadge(data);
+
+  if (!data) {
+    if (soilEl) soilEl.textContent = '- %';
+    if (soilStatusEl) {
+      soilStatusEl.textContent = 'Menunggu data';
+      soilStatusEl.className = '';
+    }
+    if (dhtTempEl) dhtTempEl.textContent = '- °C';
+    if (dhtHumEl) dhtHumEl.textContent = '- % RH';
+    if (updatedEl) updatedEl.textContent = '-';
+    if (summaryEl) {
+      summaryEl.textContent = plantId
+        ? `ID "${plantId}" dipilih. Menunggu data live Soil Moisture & DHT dari node via ESP-NOW & MQTT.`
+        : 'Scan QR code pada alat atau masukkan ID tanaman untuk melihat data Soil Moisture & DHT.';
+    }
+    if (adviceEl) {
+      adviceEl.textContent = getPlantActionAdvice(plantId, null);
+    }
+    return;
+  }
+
+  const hasSoil = Number.isFinite(Number(data.soilMoisture));
+  const hasTemp = Number.isFinite(Number(data.suhuUdara));
+  const hasHum = Number.isFinite(Number(data.kelembapanUdara));
+
+  const st = getSoilMoistureStatus(data.soilMoisture);
+  if (soilEl) {
+    soilEl.textContent = hasSoil ? `${Number(data.soilMoisture).toFixed(1)} %` : '- %';
+  }
+  if (soilStatusEl) {
+    soilStatusEl.textContent = st.text;
+    soilStatusEl.className = st.isAlert ? 'param-status-alert' : 'param-status-normal';
+  }
+  if (dhtTempEl) {
+    dhtTempEl.textContent = hasTemp ? `${Number(data.suhuUdara).toFixed(1)} °C` : 'DHT ERR';
+  }
+  if (dhtHumEl) {
+    dhtHumEl.textContent = hasHum ? `${Number(data.kelembapanUdara).toFixed(1)} % RH` : 'DHT ERR';
+  }
+  if (updatedEl) {
+    updatedEl.textContent = data.timestamp || '-';
+  }
+  if (summaryEl) {
+    const tempSummary = hasTemp ? `${Number(data.suhuUdara).toFixed(1)} °C` : 'DHT ERR';
+    const humSummary = hasHum ? `${Number(data.kelembapanUdara).toFixed(1)} % RH` : 'DHT ERR';
+    summaryEl.textContent = `Tanaman ${plantId} (${resolvedZone}): Soil Moisture ${soilEl?.textContent} (${st.text}), Suhu Udara ${tempSummary}, Kelembapan Udara ${humSummary}.`;
+  }
+  if (adviceEl) {
+    adviceEl.textContent = getPlantActionAdvice(plantId, data);
+  }
+}
+
+function renderPlantIdHistory() {
+  const listEl = document.getElementById('plant-id-history-list');
+  if (!listEl) return;
+
+  if (plantIdHistory.length === 0) {
+    listEl.innerHTML = `<div class="notif-log-item"><span>Belum ada data identifikasi.</span><span class="notif-log-time">-</span></div>`;
+    return;
+  }
+
+  listEl.innerHTML = plantIdHistory.map((item) => `
+    <div class="notif-log-item" style="cursor:pointer;" onclick="pilihDariRiwayatTanaman('${escapeHtml(item.code)}', '${escapeHtml(item.zone)}')">
+      <div>
+        <strong>${escapeHtml(item.code)}</strong> <span class="control-desc">(${escapeHtml(item.zone)})</span>
+        <div class="control-desc">Soil: ${escapeHtml(item.soilText)} (${escapeHtml(item.soilStatus || '-')}) • DHT: ${escapeHtml(item.tempText)} / ${escapeHtml(item.humText)}</div>
+      </div>
+      <span class="notif-log-time">${escapeHtml(item.time)}</span>
+    </div>
+  `).join('');
+}
+
+function pilihDariRiwayatTanaman(code, zone) {
+  const codeInput = document.getElementById('plant-code-input');
+  const zoneSelect = document.getElementById('plant-zone-select');
+  if (codeInput) codeInput.value = code;
+  if (zoneSelect && zone) {
+    const optionExists = Array.from(zoneSelect.options).some(opt => opt.value.toLowerCase() === String(zone).toLowerCase());
+    if (!optionExists) {
+      const opt = document.createElement('option');
+      opt.value = zone;
+      opt.textContent = zone;
+      zoneSelect.appendChild(opt);
+    }
+    zoneSelect.value = zone;
+  }
+  selectedPlantId = code;
+  renderPlantDetailCard(code, zone);
+  renderPlantNodesList();
+  socket.emit('getPlantSensorData', { id: code });
+}
+
+function identifikasikanTanaman() {
+  const codeInput = document.getElementById('plant-code-input');
+  const zoneSelect = document.getElementById('plant-zone-select');
+  const logEl = document.getElementById('plant-id-status-log');
+
+  const code = (codeInput?.value || '').trim();
+  const zone = zoneSelect?.value || 'Blok A - Jalur 1';
+
+  if (!code) {
+    if (logEl) logEl.textContent = 'Status Identifikasi: Kode QR / ID tanaman masih kosong.';
+    return;
+  }
+
+  selectedPlantId = code;
+  renderPlantDetailCard(code, zone);
+  renderPlantNodesList();
+
+  const nowStr = new Date().toLocaleTimeString('id-ID');
+  const cached = findCachedPlant(code) || {};
+  const st = getSoilMoistureStatus(cached.soilMoisture);
+  const soilText = Number.isFinite(Number(cached.soilMoisture)) ? `${Number(cached.soilMoisture).toFixed(1)}%` : '-';
+  const tempText = Number.isFinite(Number(cached.suhuUdara)) ? `${Number(cached.suhuUdara).toFixed(1)}°C` : 'DHT ERR';
+  const humText = Number.isFinite(Number(cached.kelembapanUdara)) ? `${Number(cached.kelembapanUdara).toFixed(1)}%` : 'DHT ERR';
+
+  if (logEl) {
+    logEl.textContent = `Status Identifikasi: Tanaman "${code}" (${zone}) aktif dipantau (${nowStr}).`;
+  }
+
+  upsertPlantIdHistory({
+    code,
+    zone: cached.blok || zone,
+    soilText,
+    soilStatus: st.text,
+    tempText,
+    humText,
+    time: cached.timestamp || nowStr
+  });
+
+  socket.emit('getPlantSensorData', { id: code });
+  triggerNotification('info', 'Identifikasi Tanaman', `Tanaman ${code} (${zone}) dipilih.`, 'info');
+}
+
+function bersihkanFormIdentifikasi() {
+  const codeInput = document.getElementById('plant-code-input');
+  const logEl = document.getElementById('plant-id-status-log');
+  selectedPlantId = '';
+  if (codeInput) {
+    codeInput.value = '';
+    codeInput.focus();
+  }
+  renderPlantDetailCard('', '-');
+  renderPlantNodesList();
+  if (logEl) {
+    logEl.textContent = 'Status Identifikasi: Form dibersihkan.';
+  }
+}
+
+function cekParameterQrDariUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const tab = (params.get('tab') || '').toLowerCase();
+  const plantId = (params.get('id') || params.get('qr') || params.get('kode') || params.get('code') || '').trim();
+  const blok = (params.get('blok') || params.get('zone') || '').trim();
+
+  if (tab === 'identifikasi' || plantId) {
+    const btnIdentifikasi = document.querySelector(`.tab-btn[onclick*="slide6"]`);
+    openTab('slide6', btnIdentifikasi, 'Identifikasi Tanaman');
+
+    const codeInput = document.getElementById('plant-code-input');
+    const zoneSelect = document.getElementById('plant-zone-select');
+
+    if (plantId && codeInput) codeInput.value = plantId;
+    if (blok && zoneSelect) {
+      const optionExists = Array.from(zoneSelect.options).some(opt => opt.value.toLowerCase() === blok.toLowerCase());
+      if (!optionExists) {
+        const opt = document.createElement('option');
+        opt.value = blok;
+        opt.textContent = blok;
+        zoneSelect.appendChild(opt);
+      }
+      zoneSelect.value = blok;
+    }
+    if (plantId) {
+      identifikasikanTanaman();
+    }
+  }
+}
+
+socket.on('plantSensorData', (payload) => {
+  const normalized = normalizePlantPayload(payload);
+  if (!normalized) return;
+
+  const existing = findCachedPlant(normalized.id);
+  const merged = {
+    id: normalized.id,
+    blok: payload.blok || payload.zone || (existing && existing.blok) || 'Blok A - Jalur 1',
+    soilMoisture: Number.isFinite(normalized.soilMoisture) ? normalized.soilMoisture : (existing ? existing.soilMoisture : NaN),
+    suhuUdara: Number.isFinite(normalized.suhuUdara) ? normalized.suhuUdara : (existing ? existing.suhuUdara : NaN),
+    kelembapanUdara: Number.isFinite(normalized.kelembapanUdara) ? normalized.kelembapanUdara : (existing ? existing.kelembapanUdara : NaN),
+    timestamp: normalized.timestamp,
+    receivedAtMs: normalized.receivedAtMs
+  };
+
+  plantSensorCache[merged.id] = merged;
+  plantSensorCache[merged.id.toUpperCase()] = merged;
+
+  renderPlantNodesList();
+
+  const isSelected = selectedPlantId && selectedPlantId.toUpperCase() === merged.id.toUpperCase();
+  if (isSelected) {
+    const activeCode = selectedPlantId || merged.id;
+    renderPlantDetailCard(activeCode, merged.blok);
+
+    const st = getSoilMoistureStatus(merged.soilMoisture);
+    upsertPlantIdHistory({
+      code: activeCode,
+      zone: merged.blok,
+      soilText: Number.isFinite(Number(merged.soilMoisture)) ? `${Number(merged.soilMoisture).toFixed(1)}%` : '-',
+      soilStatus: st.text,
+      tempText: Number.isFinite(Number(merged.suhuUdara)) ? `${Number(merged.suhuUdara).toFixed(1)}°C` : 'DHT ERR',
+      humText: Number.isFinite(Number(merged.kelembapanUdara)) ? `${Number(merged.kelembapanUdara).toFixed(1)}%` : 'DHT ERR',
+      time: merged.timestamp
+    });
+  }
+});
 
 // --- Fase Tanaman Melon & Live Preview Pengaturan ---
 function formatPhaseRangeText(prof) {
@@ -660,6 +1125,10 @@ function renderCropPhaseState(payload) {
   setVal('phase-hss-input', hssVal);
   setVal('phase-hst-input', hstVal);
   setVal('phase-notes-input', currentPhaseState.notes || '');
+
+  if (selectedPlantId) {
+    renderPlantDetailCard(selectedPlantId);
+  }
 }
 
 function simpanFaseTanaman() {
@@ -708,6 +1177,8 @@ function renderSystemSettings(settings) {
     phMax: Number(settings.phMax ?? 6.8),
     ecMin: Number(settings.ecMin ?? 1.0),
     ecMax: Number(settings.ecMax ?? 3.0),
+    phDriftMinSafe: Number(settings.phDriftMinSafe ?? 5.5),
+    phDriftMaxSafe: Number(settings.phDriftMaxSafe ?? 6.8),
     maxDosingVolume: Number(settings.maxDosingVolume ?? 500)
   };
 
@@ -739,8 +1210,8 @@ function renderSystemSettings(settings) {
   setVal('set-ph-max', activeThresholds.phMax);
   setVal('set-ec-min', activeThresholds.ecMin);
   setVal('set-ec-max', activeThresholds.ecMax);
-  setVal('set-drift-min', Number(settings.phDriftMinSafe ?? 5.5));
-  setVal('set-drift-max', Number(settings.phDriftMaxSafe ?? 6.8));
+  setVal('set-drift-min', activeThresholds.phDriftMinSafe);
+  setVal('set-drift-max', activeThresholds.phDriftMaxSafe);
   setVal('set-max-vol', activeThresholds.maxDosingVolume);
   setVal('set-device-id', settings.deviceId || 'ESP32-MELON-01');
   setVal('set-farm-location', settings.farmLocation || 'Kebun Mitra Cocopeat');
@@ -752,11 +1223,19 @@ function renderSystemSettings(settings) {
 
   const driftDetail = document.getElementById('drift-lock-detail');
   if (driftDetail) {
-    driftDetail.textContent = `Rentang aman pH: ${Number(settings.phDriftMinSafe ?? 5.5)} – ${Number(settings.phDriftMaxSafe ?? 6.8)}. Dosing pH Up/Down akan terkunci otomatis jika pH melewati batas aman.`;
+    driftDetail.textContent = `Rentang aman pH: ${activeThresholds.phDriftMinSafe} – ${activeThresholds.phDriftMaxSafe}. Dosing pH Up/Down akan terkunci otomatis jika pH melewati batas aman.`;
+  }
+
+  if (lastSensorPayload) {
+    const remainingIssues = collectSensorOutOfRangeAlerts(lastSensorPayload);
+    if (remainingIssues.length === 0) {
+      lastSensorAlertKey = '';
+      tutupInlineNotif();
+    }
   }
 
   if (lastHistoryRows.length > 0) {
-    renderHistoryRows(lastHistoryRows);
+    renderHistoryRows(lastHistoryRows, historyState.averages, historyState.offset);
   }
 }
 
@@ -834,9 +1313,9 @@ function createChart(canvasId, label, color) {
 }
 
 function pushChartData(chart, label, value) {
-  if (!chart) return;
+  if (!chart || !Number.isFinite(Number(value))) return;
   chart.data.labels.push(label);
-  chart.data.datasets[0].data.push(value);
+  chart.data.datasets[0].data.push(Number(value));
   if (chart.data.labels.length > MAX_DATA_POINTS) {
     chart.data.labels.shift();
     chart.data.datasets[0].data.shift();
@@ -844,18 +1323,23 @@ function pushChartData(chart, label, value) {
   chart.update();
 }
 
-function periksaAmbangBatasSensor(data) {
+function collectSensorOutOfRangeAlerts(data) {
+  if (!data || typeof data !== 'object') return [];
   const alerts = [];
-  if (Number.isFinite(data.suhuAir) && (data.suhuAir < activeThresholds.tempMin || data.suhuAir > activeThresholds.tempMax)) {
-    alerts.push(`Suhu Air ${data.suhuAir}°C (target ${activeThresholds.tempMin}–${activeThresholds.tempMax}°C)`);
+  if (Number.isFinite(Number(data.suhuAir)) && (Number(data.suhuAir) < activeThresholds.tempMin || Number(data.suhuAir) > activeThresholds.tempMax)) {
+    alerts.push(`Suhu Air ${Number(data.suhuAir)}°C (target ${activeThresholds.tempMin}–${activeThresholds.tempMax}°C)`);
   }
-  if (Number.isFinite(data.ph) && (data.ph < activeThresholds.phMin || data.ph > activeThresholds.phMax)) {
-    alerts.push(`pH ${data.ph} (target ${activeThresholds.phMin}–${activeThresholds.phMax})`);
+  if (Number.isFinite(Number(data.ph)) && (Number(data.ph) < activeThresholds.phMin || Number(data.ph) > activeThresholds.phMax)) {
+    alerts.push(`pH ${Number(data.ph)} (target ${activeThresholds.phMin}–${activeThresholds.phMax})`);
   }
-  if (Number.isFinite(data.ec) && (data.ec < activeThresholds.ecMin || data.ec > activeThresholds.ecMax)) {
-    alerts.push(`EC ${data.ec} mS/cm (target ${activeThresholds.ecMin}–${activeThresholds.ecMax} mS/cm)`);
+  if (Number.isFinite(Number(data.ec)) && (Number(data.ec) < activeThresholds.ecMin || Number(data.ec) > activeThresholds.ecMax)) {
+    alerts.push(`EC ${Number(data.ec)} mS/cm (target ${activeThresholds.ecMin}–${activeThresholds.ecMax} mS/cm)`);
   }
+  return alerts;
+}
 
+function periksaAmbangBatasSensor(data) {
+  const alerts = collectSensorOutOfRangeAlerts(data);
   if (alerts.length === 0) return;
 
   const alertKey = alerts.join(' | ');
@@ -911,15 +1395,18 @@ socket.on('mqttStatus', (data) => {
 });
 
 socket.on('sensorData', (data) => {
+  if (!data || typeof data !== 'object') return;
+  lastSensorPayload = data;
+
   const tempEl = document.getElementById('val-temp');
   const phEl = document.getElementById('val-ph');
   const ecEl = document.getElementById('val-ec');
   const updEl = document.getElementById('last-update-time');
 
-  if (tempEl) tempEl.textContent = `${data.suhuAir} °C`;
-  if (phEl) phEl.textContent = `${data.ph}`;
-  if (ecEl) ecEl.textContent = `${data.ec} mS/cm`;
-  if (updEl) updEl.textContent = `${data.tanggal} ${data.waktu}`;
+  if (tempEl && Number.isFinite(Number(data.suhuAir))) tempEl.textContent = `${Number(data.suhuAir)} °C`;
+  if (phEl && Number.isFinite(Number(data.ph))) phEl.textContent = `${Number(data.ph)}`;
+  if (ecEl && Number.isFinite(Number(data.ec))) ecEl.textContent = `${Number(data.ec)} mS/cm`;
+  if (updEl && (data.tanggal || data.waktu)) updEl.textContent = `${data.tanggal || ''} ${data.waktu || ''}`.trim();
 
   pushChartData(chartTemp, data.waktu, data.suhuAir);
   pushChartData(chartPH, data.waktu, data.ph);
@@ -937,12 +1424,21 @@ socket.on('phDriftLockStatus', (status) => {
   const logEl = document.getElementById('drift-lock-log');
   const btnUnlock = document.getElementById('btn-unlock-drift');
 
-  const minSafe = status.minSafe ?? 5.5;
-  const maxSafe = status.maxSafe ?? 6.8;
+  const minSafe = Number.isFinite(Number(status.minSafe))
+    ? Number(status.minSafe)
+    : activeThresholds.phDriftMinSafe;
+  const maxSafe = Number.isFinite(Number(status.maxSafe))
+    ? Number(status.maxSafe)
+    : activeThresholds.phDriftMaxSafe;
+
+  activeThresholds.phDriftMinSafe = minSafe;
+  activeThresholds.phDriftMaxSafe = maxSafe;
 
   if (detail) {
     detail.textContent = `Rentang aman pH: ${minSafe} – ${maxSafe}. Dosing pH Up/Down akan terkunci otomatis jika pH melewati batas aman.`;
   }
+
+  const lastPhInfo = Number.isFinite(Number(status.lastPh)) ? `pH terakhir: ${Number(status.lastPh)} • ` : '';
 
   if (status.locked) {
     if (box) box.style.borderLeftColor = '#dc2626';
@@ -952,7 +1448,7 @@ socket.on('phDriftLockStatus', (status) => {
     }
     if (btnUnlock) btnUnlock.disabled = false;
     if (logEl) {
-      logEl.textContent = `Status pH Drift Lock: TERKUNCI — ${status.reason || 'pH di luar batas aman'} (${status.updatedAt || '-'}).`;
+      logEl.textContent = `Status pH Drift Lock: TERKUNCI — ${status.reason || 'pH di luar batas aman'} (${lastPhInfo}${status.updatedAt || '-'}).`;
     }
     triggerNotification('pump', 'pH Drift Lock Aktif', status.reason || 'Dosing pH Up/Down dikunci.', 'warning');
   } else {
@@ -963,7 +1459,7 @@ socket.on('phDriftLockStatus', (status) => {
     }
     if (btnUnlock) btnUnlock.disabled = true;
     if (logEl) {
-      logEl.textContent = `Status pH Drift Lock: Aman / Terbuka (${status.reason || 'Siap beroperasi'} • ${status.updatedAt || '-'}).`;
+      logEl.textContent = `Status pH Drift Lock: Aman / Terbuka (${status.reason || 'Siap beroperasi'} • ${lastPhInfo}${status.updatedAt || '-'}).`;
     }
   }
 });
@@ -1063,6 +1559,7 @@ function syncDosingFromStatusText(rawMsg) {
     upper.includes('CAMPUR') ||
     upper.includes('SAMPLING') ||
     upper.includes('STABIL') ||
+    upper.includes('EVALUASI') ||
     upper.includes('JEDA_KRAN') ||
     upper.includes('SELESAI') ||
     upper.includes('IDLE') ||
@@ -1231,18 +1728,18 @@ socket.on('schedulesList', (list) => {
 
     return `
       <tr>
-        <td><strong>${sch.jam}</strong></td>
-        <td>${formatPumpLabel(sch.pompa)}</td>
-        <td>${volText}</td>
+        <td><strong>${escapeHtml(sch.jam)}</strong></td>
+        <td>${escapeHtml(formatPumpLabel(sch.pompa))}</td>
+        <td>${escapeHtml(volText)}</td>
         <td>
           <label class="switch" style="transform: scale(0.85);">
-            <input type="checkbox" ${sch.enabled ? 'checked' : ''} onchange="toggleJadwal(${sch.id}, this.checked)">
+            <input type="checkbox" ${sch.enabled ? 'checked' : ''} onchange="toggleJadwal(${Number(sch.id)}, this.checked)">
             <span class="slider"></span>
           </label>
           <span style="font-size: 12px; font-weight: 600; margin-left: 4px;">${sch.enabled ? 'Aktif' : 'Nonaktif'}</span>
         </td>
-        <td>${sch.lastTriggeredDate || '-'}</td>
-        <td><button class="btn-del" onclick="hapusJadwal(${sch.id})">Hapus</button></td>
+        <td>${escapeHtml(sch.lastTriggeredDate || '-')}</td>
+        <td><button class="btn-del" onclick="hapusJadwal(${Number(sch.id)})">Hapus</button></td>
       </tr>
     `;
   }).join('');
@@ -1274,7 +1771,7 @@ socket.on('scheduleExecuted', (ev) => {
   }
 });
 
-// --- Riwayat Data, Rata-Rata Parameter & Export CSV ---
+// --- Riwayat Data, Rata-Rata Parameter, Pagination & Export CSV ---
 function getRowParameterStatus(row) {
   const issues = [];
   const temp = Number(row.suhuAir);
@@ -1302,17 +1799,29 @@ function updateHistoryAverages(rows, serverAverages = null) {
   const avgPhEl = document.getElementById('avg-ph');
   const avgEcEl = document.getElementById('avg-ec');
 
+  if (serverAverages && typeof serverAverages === 'object') {
+    if (avgTempEl) {
+      avgTempEl.textContent = serverAverages.suhuAir !== null && serverAverages.suhuAir !== undefined
+        ? `${Number(serverAverages.suhuAir).toFixed(2)} °C`
+        : '- °C';
+    }
+    if (avgPhEl) {
+      avgPhEl.textContent = serverAverages.ph !== null && serverAverages.ph !== undefined
+        ? Number(serverAverages.ph).toFixed(2)
+        : '-';
+    }
+    if (avgEcEl) {
+      avgEcEl.textContent = serverAverages.ec !== null && serverAverages.ec !== undefined
+        ? `${Number(serverAverages.ec).toFixed(2)} mS/cm`
+        : '- mS/cm';
+    }
+    return;
+  }
+
   if (!Array.isArray(rows) || rows.length === 0) {
     if (avgTempEl) avgTempEl.textContent = '- °C';
     if (avgPhEl) avgPhEl.textContent = '-';
     if (avgEcEl) avgEcEl.textContent = '- mS/cm';
-    return;
-  }
-
-  if (serverAverages && typeof serverAverages === 'object') {
-    if (avgTempEl) avgTempEl.textContent = serverAverages.suhuAir !== null && serverAverages.suhuAir !== undefined ? `${Number(serverAverages.suhuAir).toFixed(2)} °C` : '- °C';
-    if (avgPhEl) avgPhEl.textContent = serverAverages.ph !== null && serverAverages.ph !== undefined ? Number(serverAverages.ph).toFixed(2) : '-';
-    if (avgEcEl) avgEcEl.textContent = serverAverages.ec !== null && serverAverages.ec !== undefined ? `${Number(serverAverages.ec).toFixed(2)} mS/cm` : '- mS/cm';
     return;
   }
 
@@ -1334,47 +1843,121 @@ function updateHistoryAverages(rows, serverAverages = null) {
   if (avgEcEl) avgEcEl.textContent = countEc ? `${(sumEc / countEc).toFixed(2)} mS/cm` : '- mS/cm';
 }
 
-function renderHistoryRows(rows, serverAverages = null) {
+function updateHistoryPaginationUI() {
+  const infoEl = document.getElementById('history-page-info');
+  const prevBtn = document.getElementById('btn-history-prev');
+  const nextBtn = document.getElementById('btn-history-next');
+
+  const totalRows = historyState.totalRows || 0;
+  const pageSize = historyState.pageSize || HISTORY_PAGE_SIZE;
+  const currentPage = historyState.page || 1;
+  const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+
+  if (infoEl) {
+    if (totalRows === 0) {
+      infoEl.textContent = 'Menampilkan 0 data';
+    } else {
+      const startNum = (currentPage - 1) * pageSize + 1;
+      const endNum = Math.min(totalRows, startNum + lastHistoryRows.length - 1);
+      infoEl.textContent = `Menampilkan ${startNum}–${endNum} dari ${totalRows} data (Hal ${currentPage}/${totalPages})`;
+    }
+  }
+
+  if (prevBtn) prevBtn.disabled = currentPage <= 1 || totalRows === 0;
+  if (nextBtn) nextBtn.disabled = currentPage >= totalPages || totalRows === 0;
+}
+
+function renderHistoryRows(rows, serverAverages = null, startOffset = 0) {
   const tbody = document.getElementById('history-tbody');
   lastHistoryRows = Array.isArray(rows) ? rows : [];
   updateHistoryAverages(lastHistoryRows, serverAverages);
+  updateHistoryPaginationUI();
 
   if (!tbody) return;
   tbody.innerHTML = '';
 
   if (lastHistoryRows.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="7">Tidak ada data pada tanggal tersebut.</td></tr>`;
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 7;
+    td.textContent = 'Tidak ada data pada tanggal tersebut.';
+    tr.appendChild(td);
+    tbody.appendChild(tr);
     return;
   }
 
+  const fragment = document.createDocumentFragment();
+  const baseNo = Number(startOffset) || 0;
+
   lastHistoryRows.forEach((row, index) => {
+    const tr = document.createElement('tr');
     const st = getRowParameterStatus(row);
-    const statusClass = st.isAlert ? 'param-status-alert' : 'param-status-normal';
-    tbody.innerHTML += `
-      <tr>
-        <td>${index + 1}</td>
-        <td>${row.tanggal}</td>
-        <td>${row.waktu}</td>
-        <td>${row.suhuAir}</td>
-        <td>${row.ph}</td>
-        <td>${row.ec}</td>
-        <td class="${statusClass}">${st.text}</td>
-      </tr>
-    `;
+
+    const cells = [
+      String(baseNo + index + 1),
+      String(row.tanggal ?? ''),
+      String(row.waktu ?? ''),
+      String(row.suhuAir ?? ''),
+      String(row.ph ?? ''),
+      String(row.ec ?? ''),
+      st.text
+    ];
+
+    cells.forEach((val, colIdx) => {
+      const td = document.createElement('td');
+      td.textContent = val;
+      if (colIdx === 6) {
+        td.className = st.isAlert ? 'param-status-alert' : 'param-status-normal';
+      }
+      tr.appendChild(td);
+    });
+
+    fragment.appendChild(tr);
+  });
+
+  tbody.appendChild(fragment);
+}
+
+function requestHistoryPage(tanggal, page = 1) {
+  if (!tanggal) {
+    alert('Silakan pilih tanggal terlebih dahulu.');
+    return;
+  }
+  historyState.date = tanggal;
+  historyState.page = page;
+  socket.emit('getHistoryData', {
+    date: tanggal,
+    page,
+    pageSize: HISTORY_PAGE_SIZE
   });
 }
 
 function cariRiwayat() {
   const tanggal = document.getElementById('filter-date')?.value;
-  if (!tanggal) {
-    alert('Silakan pilih tanggal terlebih dahulu.');
-    return;
-  }
-  socket.emit('getHistoryData', { date: tanggal });
+  requestHistoryPage(tanggal, 1);
+}
+
+function gantiHalamanRiwayat(delta) {
+  const tanggal = historyState.date || document.getElementById('filter-date')?.value;
+  if (!tanggal) return;
+  const nextPage = Math.max(1, (historyState.page || 1) + delta);
+  requestHistoryPage(tanggal, nextPage);
 }
 
 socket.on('historyDataResult', (res) => {
-  renderHistoryRows(res && res.data ? res.data : [], res && res.averages ? res.averages : null);
+  historyState = {
+    date: historyState.date || (document.getElementById('filter-date')?.value || ''),
+    page: Number(res && res.page) || 1,
+    pageSize: Number(res && res.pageSize) || HISTORY_PAGE_SIZE,
+    totalRows: Number(res && res.totalRows) || 0,
+    offset: Number(res && res.offset) || 0,
+    averages: res && res.averages ? res.averages : null
+  };
+  renderHistoryRows(
+    res && res.data ? res.data : [],
+    historyState.averages,
+    historyState.offset
+  );
 });
 
 function exportCSV() {
@@ -1403,5 +1986,15 @@ window.addEventListener('DOMContentLoaded', () => {
   loadPhaseEditorForm();
   bindLivePhaseEditorListeners();
   renderCropPhaseState(currentPhaseState);
+  renderPlantIdHistory();
+  renderPlantNodesList();
   applySidebarState();
+  cekParameterQrDariUrl();
+
+  setInterval(() => {
+    renderPlantNodesList();
+    if (selectedPlantId) {
+      updatePlantFreshnessBadge(findCachedPlant(selectedPlantId));
+    }
+  }, 5000);
 });

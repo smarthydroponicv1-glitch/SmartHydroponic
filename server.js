@@ -14,8 +14,20 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server);
 
-// Middleware & Static Files (index.html berada di folder 'public')
-app.use(express.static(path.join(__dirname, 'public')));
+// Middleware & Static Files (index.html berada di folder 'public') + Anti-cache untuk HTML
+app.use(
+  express.static(path.join(__dirname, 'public'), {
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('.html')) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+      } else {
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+      }
+    }
+  })
+);
 app.use(express.json());
 
 function getLocalDateParts(dateObj = new Date()) {
@@ -36,7 +48,7 @@ function isValidNumber(val) {
   return typeof val === 'number' && Number.isFinite(val);
 }
 
-// Normalisasi payload sensor agar mendukung skema utama maupun alternatif (suhu / ph_soil / ec_soil)
+// Normalisasi payload sensor utama agar mendukung skema utama maupun alternatif (suhu / ph_soil / ec_soil)
 function parseSensorPayload(rawData) {
   if (!rawData || typeof rawData !== 'object') return null;
 
@@ -58,6 +70,47 @@ function parseSensorPayload(rawData) {
   }
 
   return { suhuAir, ph, ec };
+}
+
+// Normalisasi payload sensor identifikasi tanaman (Soil Moisture + DHT suhu & kelembapan udara)
+function parsePlantSensorPayload(rawData) {
+  if (!rawData || typeof rawData !== 'object') return null;
+
+  const rawId = rawData.id ?? rawData.plantId ?? rawData.kode ?? rawData.code;
+  const id = typeof rawId === 'string' || typeof rawId === 'number'
+    ? String(rawId).trim().slice(0, 60)
+    : '';
+  if (!id) return null;
+
+  const rawBlok = rawData.blok ?? rawData.zone ?? rawData.lokasi ?? 'Blok A - Jalur 1';
+  const blok = typeof rawBlok === 'string' && rawBlok.trim()
+    ? rawBlok.trim().slice(0, 80)
+    : 'Blok A - Jalur 1';
+
+  const rawSoil = rawData.soilMoisture ?? rawData.soil ?? rawData.kelembapanTanah ?? rawData.moisture;
+  const rawTemp = rawData.suhuUdara ?? rawData.tempUdara ?? rawData.dhtTemp ?? rawData.temperature ?? rawData.suhu;
+  const rawHum = rawData.kelembapanUdara ?? rawData.humUdara ?? rawData.dhtHum ?? rawData.humidity ?? rawData.kelembapan;
+
+  const soilMoisture = rawSoil !== undefined && rawSoil !== null && rawSoil !== '' ? Number(rawSoil) : NaN;
+  const suhuUdara = rawTemp !== undefined && rawTemp !== null && rawTemp !== '' ? Number(rawTemp) : NaN;
+  const kelembapanUdara = rawHum !== undefined && rawHum !== null && rawHum !== '' ? Number(rawHum) : NaN;
+
+  const hasAnySensor =
+    isValidNumber(soilMoisture) ||
+    isValidNumber(suhuUdara) ||
+    isValidNumber(kelembapanUdara);
+
+  if (!hasAnySensor) {
+    return null;
+  }
+
+  return {
+    id,
+    blok,
+    soilMoisture: isValidNumber(soilMoisture) ? soilMoisture : null,
+    suhuUdara: isValidNumber(suhuUdara) ? suhuUdara : null,
+    kelembapanUdara: isValidNumber(kelembapanUdara) ? kelembapanUdara : null
+  };
 }
 
 // --- Referensi Fase Tanaman Melon ---
@@ -322,6 +375,68 @@ let authAccount = {
   passwordHash: hashPassword(DEFAULT_LOGIN_PASS)
 };
 
+// Cache data sensor identifikasi tanaman terakhir per ID (disimpan dengan key asli & uppercase)
+const plantSensorLatestCache = new Map();
+
+function savePlantSensorCache(payload) {
+  if (!payload || !payload.id) return;
+  const normalized = {
+    ...payload,
+    lastSeenAt: typeof payload.lastSeenAt === 'number' ? payload.lastSeenAt : Date.now()
+  };
+  plantSensorLatestCache.set(normalized.id, normalized);
+  plantSensorLatestCache.set(String(normalized.id).toUpperCase(), normalized);
+}
+
+function getPlantSensorCache(plantId) {
+  if (!plantId) return null;
+  return plantSensorLatestCache.get(plantId) || plantSensorLatestCache.get(String(plantId).toUpperCase()) || null;
+}
+
+function emitPlantSensorById(target, plantId) {
+  const cleanId = String(plantId || '').trim();
+  if (!cleanId) return;
+
+  const cached = getPlantSensorCache(cleanId);
+  if (cached) {
+    target.emit('plantSensorData', {
+      ...cached,
+      id: cleanId,
+      lastSeenAt: cached.lastSeenAt || Date.now()
+    });
+    return;
+  }
+
+  db.get(
+    `SELECT plantId, blok, soilMoisture, suhuUdara, kelembapanUdara, tanggal, waktu
+     FROM plant_sensor_logs
+     WHERE UPPER(plantId) = UPPER(?)
+     ORDER BY id DESC
+     LIMIT 1`,
+    [cleanId],
+    (err, row) => {
+      if (err) {
+        console.error('Gagal mengambil data sensor tanaman dari SQLite:', err.message);
+        return;
+      }
+      if (!row) return;
+
+      const parsedTime = Date.parse(`${row.tanggal}T${row.waktu}`);
+      const payload = {
+        id: cleanId,
+        blok: row.blok || 'Blok A - Jalur 1',
+        soilMoisture: row.soilMoisture !== null && row.soilMoisture !== undefined ? Number(row.soilMoisture) : null,
+        suhuUdara: row.suhuUdara !== null && row.suhuUdara !== undefined ? Number(row.suhuUdara) : null,
+        kelembapanUdara: row.kelembapanUdara !== null && row.kelembapanUdara !== undefined ? Number(row.kelembapanUdara) : null,
+        timestamp: `${row.tanggal} ${row.waktu}`,
+        lastSeenAt: Number.isFinite(parsedTime) ? parsedTime : Date.now()
+      };
+      savePlantSensorCache(payload);
+      target.emit('plantSensorData', payload);
+    }
+  );
+}
+
 // 1. Inisialisasi Database SQLite Lokal
 const dbFile = path.join(__dirname, 'hydroponic.db');
 const db = new sqlite3.Database(dbFile, (err) => {
@@ -339,7 +454,22 @@ const db = new sqlite3.Database(dbFile, (err) => {
       suhuAir REAL,
       ph REAL,
       ec REAL
-    )`);
+    )`, () => {
+      db.run(`CREATE INDEX IF NOT EXISTS idx_sensor_logs_tanggal_waktu ON sensor_logs(tanggal, waktu)`);
+    });
+
+    db.run(`CREATE TABLE IF NOT EXISTS plant_sensor_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      plantId TEXT NOT NULL,
+      blok TEXT DEFAULT '-',
+      soilMoisture REAL,
+      suhuUdara REAL,
+      kelembapanUdara REAL,
+      tanggal TEXT,
+      waktu TEXT
+    )`, () => {
+      db.run(`CREATE INDEX IF NOT EXISTS idx_plant_sensor_logs_plant_id ON plant_sensor_logs(plantId, id)`);
+    });
 
     db.run(`CREATE TABLE IF NOT EXISTS dosing_schedules (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -713,11 +843,14 @@ function buildManualSwitchCommand(device, isOn) {
 
 mqttClient.on('connect', () => {
   console.log('Backend berhasil terhubung ke Broker MQTT:', mqttBrokerUrl);
-  mqttClient.subscribe(['hidroponik/sensor/data', 'hidroponik/dosing/status', 'hidroponik/kontrol/status'], (err) => {
-    if (err) {
-      console.error('Gagal subscribe topik MQTT:', err.message);
+  mqttClient.subscribe(
+    ['hidroponik/sensor/data', 'hidroponik/dosing/status', 'hidroponik/kontrol/status', 'hidroponik/identifikasi/data'],
+    (err) => {
+      if (err) {
+        console.error('Gagal subscribe topik MQTT:', err.message);
+      }
     }
-  });
+  );
   io.emit('mqttStatus', { connected: true });
 });
 
@@ -756,6 +889,46 @@ mqttClient.on('message', (topic, message) => {
       io.emit('sensorData', { tanggal, waktu, suhuAir, ph, ec });
     } catch (e) {
       console.error('Gagal parsing JSON dari MQTT sensor:', e.message);
+    }
+  } else if (topic === 'hidroponik/identifikasi/data') {
+    try {
+      const data = JSON.parse(msgStr);
+      const parsed = parsePlantSensorPayload(data);
+
+      if (!parsed) {
+        console.warn('Data identifikasi tanaman tidak valid, dilewati:', msgStr);
+        return;
+      }
+
+      const { tanggal, waktu } = getLocalDateParts();
+      const nowMs = Date.now();
+      const timestamp = `${tanggal} ${waktu}`;
+      const prev = getPlantSensorCache(parsed.id);
+
+      const payload = {
+        id: parsed.id,
+        blok: data.blok || data.zone || data.lokasi || (prev && prev.blok) || parsed.blok,
+        soilMoisture: parsed.soilMoisture !== null ? parsed.soilMoisture : (prev ? prev.soilMoisture : null),
+        suhuUdara: parsed.suhuUdara !== null ? parsed.suhuUdara : (prev ? prev.suhuUdara : null),
+        kelembapanUdara: parsed.kelembapanUdara !== null ? parsed.kelembapanUdara : (prev ? prev.kelembapanUdara : null),
+        timestamp,
+        lastSeenAt: nowMs
+      };
+
+      savePlantSensorCache(payload);
+
+      db.run(
+        `INSERT INTO plant_sensor_logs (plantId, blok, soilMoisture, suhuUdara, kelembapanUdara, tanggal, waktu)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [payload.id, payload.blok, payload.soilMoisture, payload.suhuUdara, payload.kelembapanUdara, tanggal, waktu],
+        (err) => {
+          if (err) console.error('Gagal menyimpan data sensor identifikasi tanaman:', err.message);
+        }
+      );
+
+      io.emit('plantSensorData', payload);
+    } catch (e) {
+      console.error('Gagal parsing JSON dari MQTT identifikasi tanaman:', e.message);
     }
   } else if (topic === 'hidroponik/dosing/status') {
     applyDosingStatusMessage(msgStr);
@@ -969,6 +1142,13 @@ io.on('connection', (socket) => {
     socket.emit('sensorData', lastSensorUpdate);
   }
   emitSchedulesList(socket);
+
+  socket.on('getPlantSensorData', (data) => {
+    const plantId = data && data.id ? String(data.id).trim() : '';
+    if (plantId) {
+      emitPlantSensorById(socket, plantId);
+    }
+  });
 
   socket.on('getSystemSettings', () => {
     emitSystemSettings(socket);
@@ -1222,18 +1402,98 @@ io.on('connection', (socket) => {
   socket.on('getHistoryData', (data) => {
     const selectedDate = data && data.date;
     if (!selectedDate || !/^\d{4}-\d{2}-\d{2}$/.test(selectedDate)) {
-      socket.emit('historyDataResult', { data: [] });
+      socket.emit('historyDataResult', {
+        data: [],
+        totalRows: 0,
+        page: 1,
+        pageSize: 200,
+        offset: 0,
+        averages: null
+      });
       return;
     }
 
-    const query = `SELECT * FROM sensor_logs WHERE tanggal = ? ORDER BY waktu ASC`;
-    db.all(query, [selectedDate], (err, rows) => {
-      if (err) {
-        console.error('Gagal query database riwayat:', err.message);
-        socket.emit('historyDataResult', { data: [] });
-      } else {
-        socket.emit('historyDataResult', { data: rows });
+    const pageSize = Math.max(10, Math.min(500, Number(data && data.pageSize) || 200));
+    const requestedPage = Math.max(1, Number(data && data.page) || 1);
+
+    const summarySql = `
+      SELECT
+        COUNT(*) AS totalRows,
+        AVG(suhuAir) AS suhuAir,
+        AVG(ph) AS ph,
+        AVG(ec) AS ec
+      FROM sensor_logs
+      WHERE tanggal = ?
+    `;
+
+    db.get(summarySql, [selectedDate], (sumErr, sumRow) => {
+      if (sumErr) {
+        console.error('Gagal menghitung ringkasan riwayat:', sumErr.message);
+        socket.emit('historyDataResult', {
+          data: [],
+          totalRows: 0,
+          page: 1,
+          pageSize,
+          offset: 0,
+          averages: null
+        });
+        return;
       }
+
+      const totalRows = Number((sumRow && sumRow.totalRows) || 0);
+      const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+      const page = Math.min(requestedPage, totalPages);
+      const offset = (page - 1) * pageSize;
+
+      const averages = totalRows > 0 ? {
+        suhuAir: sumRow.suhuAir,
+        ph: sumRow.ph,
+        ec: sumRow.ec
+      } : null;
+
+      if (totalRows === 0) {
+        socket.emit('historyDataResult', {
+          data: [],
+          totalRows: 0,
+          page: 1,
+          pageSize,
+          offset: 0,
+          averages: null
+        });
+        return;
+      }
+
+      const rowsSql = `
+        SELECT id, tanggal, waktu, suhuAir, ph, ec
+        FROM sensor_logs
+        WHERE tanggal = ?
+        ORDER BY waktu DESC, id DESC
+        LIMIT ? OFFSET ?
+      `;
+
+      db.all(rowsSql, [selectedDate, pageSize, offset], (rowErr, rows) => {
+        if (rowErr) {
+          console.error('Gagal query database riwayat:', rowErr.message);
+          socket.emit('historyDataResult', {
+            data: [],
+            totalRows,
+            page,
+            pageSize,
+            offset,
+            averages
+          });
+          return;
+        }
+
+        socket.emit('historyDataResult', {
+          data: rows || [],
+          totalRows,
+          page,
+          pageSize,
+          offset,
+          averages
+        });
+      });
     });
   });
 

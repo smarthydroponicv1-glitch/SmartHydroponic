@@ -868,6 +868,31 @@
     }
     tr:last-child td { border-bottom: none; }
 
+    .history-pagination-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 12px;
+      padding: 12px 16px;
+      background: var(--bg-surface);
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      box-shadow: 0 4px 16px rgba(30, 36, 51, 0.04);
+    }
+
+    .history-page-info {
+      font-size: 13px;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    .history-page-actions {
+      display: flex;
+      gap: 8px;
+    }
+
     .notif-page-grid,
     .settings-grid {
       display: grid;
@@ -1140,21 +1165,24 @@
         </div>
 
         <nav class="nav-menu" id="nav-menu">
-          <button class="tab-btn active" onclick="openTab('slide1', this, 'Real-Time Sensor')" title="Real-Time Sensor">
+          <button class="tab-btn active" data-tab="slide1" onclick="openTab('slide1', this, 'Real-Time Sensor')" title="Real-Time Sensor">
             <span class="menu-left"><span>📊</span><span class="menu-label">Real-Time Sensor</span></span>
           </button>
-          <button class="tab-btn" onclick="openTab('slide2', this, 'Kontrol Pompa')" title="Kontrol Pompa">
+          <button class="tab-btn" data-tab="slide2" onclick="openTab('slide2', this, 'Kontrol Pompa')" title="Kontrol Pompa">
             <span class="menu-left"><span>🎛️</span><span class="menu-label">Kontrol Pompa</span></span>
           </button>
-          <button class="tab-btn" onclick="openTab('slide3', this, 'Riwayat Data')" title="Riwayat Data">
+          <button class="tab-btn" data-tab="slide3" onclick="openTab('slide3', this, 'Riwayat Data')" title="Riwayat Data">
             <span class="menu-left"><span>📁</span><span class="menu-label">Riwayat Data</span></span>
           </button>
-          <button class="tab-btn" onclick="openTab('slide4', this, 'Notification')" title="Notification">
+          <button class="tab-btn" data-tab="slide4" onclick="openTab('slide4', this, 'Notification')" title="Notification">
             <span class="menu-left"><span>🔔</span><span class="menu-label">Notification</span></span>
             <span class="nav-badge" id="notif-unread-badge">0</span>
           </button>
-          <button class="tab-btn" onclick="openTab('slide5', this, 'Pengaturan')" title="Pengaturan">
+          <button class="tab-btn" data-tab="slide5" onclick="openTab('slide5', this, 'Pengaturan')" title="Pengaturan">
             <span class="menu-left"><span>⚙️</span><span class="menu-label">Pengaturan</span></span>
+          </button>
+          <button class="tab-btn" data-tab="slide6" onclick="openTab('slide6', this, 'Identifikasi Tanaman')" title="Identifikasi Tanaman">
+            <span class="menu-left"><span>🏷️</span><span class="menu-label">Identifikasi Tanaman</span></span>
           </button>
         </nav>
       </div>
@@ -1283,7 +1311,7 @@
                 🔒 pH Drift Lock: <span id="drift-lock-badge" style="color: #16a34a;">UNLOCKED (AMAN)</span>
               </div>
               <div class="control-desc" id="drift-lock-detail">
-                Rentang aman pH: 5.5 – 6.8. Dosing pH Up/Down akan terkunci otomatis jika pH melewati batas aman.
+                Rentang aman pH: 5.5 – 6.8. Dosing pH Up/Down akan terkunci otomatis jika pH melewati batas aman (dapat diubah di tab Pengaturan).
               </div>
             </div>
             <button class="btn-secondary-sm" id="btn-unlock-drift" onclick="unlockPhDriftLock()" disabled>Buka Kunci (Unlock)</button>
@@ -1517,6 +1545,14 @@
             </tbody>
           </table>
         </div>
+
+        <div class="history-pagination-bar">
+          <div class="history-page-info" id="history-page-info">Menampilkan 0 data</div>
+          <div class="history-page-actions">
+            <button type="button" class="btn-secondary-sm" id="btn-history-prev" onclick="gantiHalamanRiwayat(-1)" disabled>&larr; Sebelumnya</button>
+            <button type="button" class="btn-secondary-sm" id="btn-history-next" onclick="gantiHalamanRiwayat(1)" disabled>Berikutnya &rarr;</button>
+          </div>
+        </div>
       </section>
 
       <!-- HALAMAN 4: NOTIFICATION -->
@@ -1662,7 +1698,7 @@
             <div class="settings-field-row">
               <div>
                 <div class="control-label">Batas Aman pH Drift Lock</div>
-                <div class="control-desc">Mengunci dosing pH Up/Down jika pH di luar rentang ini</div>
+                <div class="control-desc">Otomatis mengupdate rentang aman &amp; status kunci dosing pH Up/Down saat disimpan</div>
               </div>
               <div class="settings-range-inputs">
                 <span>Min</span>
@@ -1746,7 +1782,7 @@
 
             <div style="margin-top: 8px;">
               <label class="control-label" for="set-phase-summary">Ringkasan Panduan Fase</label>
-              <input type="text" class="settings-text-input" id="set-phase-summary" placeholder="Ringkasan perawatan & pemantauan fase...">
+              <input type="text" class="settings-text-input" id="set-phase-summary" placeholder="Ringkasan perawatan &amp; pemantauan fase...">
             </div>
           </div>
 
@@ -1822,9 +1858,119 @@
           </div>
         </div>
       </section>
+
+      <!-- HALAMAN 6: IDENTIFIKASI TANAMAN (QR + SOIL MOISTURE + DHT) -->
+      <section id="slide6" class="tab-content">
+        <div class="settings-grid">
+          <div class="notif-settings-box">
+            <div class="notif-settings-header">
+              <h2 class="notif-settings-title">🏷️ Identifikasi Tanaman (QR Code)</h2>
+            </div>
+
+            <div class="control-desc" style="margin-bottom: 12px;">
+              Link QR code: <code>/?tab=identifikasi&amp;id=MLN-A01</code> (mendukung juga parameter <code>qr</code>, <code>kode</code>, atau <code>code</code>)
+            </div>
+
+            <div style="margin-bottom: 12px;">
+              <label class="control-label" for="plant-code-input">ID Tanaman / Kode QR</label>
+              <input
+                type="text"
+                class="settings-text-input"
+                id="plant-code-input"
+                placeholder="Contoh: MLN-A01"
+                onkeydown="if(event.key==='Enter'){identifikasikanTanaman();}"
+              >
+            </div>
+
+            <div style="margin-bottom: 12px;">
+              <label class="control-label" for="plant-zone-select">Blok / Jalur Tanam</label>
+              <select class="settings-select" id="plant-zone-select">
+                <option value="Blok A - Jalur 1">Blok A - Jalur 1</option>
+                <option value="Blok A - Jalur 2">Blok A - Jalur 2</option>
+                <option value="Blok B - Jalur 1">Blok B - Jalur 1</option>
+                <option value="Blok B - Jalur 2">Blok B - Jalur 2</option>
+              </select>
+            </div>
+
+            <div class="settings-actions">
+              <button class="btn-add-sch" onclick="identifikasikanTanaman()">Tampilkan Data</button>
+              <button class="btn-secondary-sm" onclick="bersihkanFormIdentifikasi()">Reset</button>
+            </div>
+
+            <div class="status-log-box" id="plant-id-status-log" style="margin-top: 12px;">
+              Status Identifikasi: Scan QR code atau masukkan ID tanaman.
+            </div>
+          </div>
+
+          <div class="notif-settings-box">
+            <div class="notif-settings-header">
+              <h2 class="notif-settings-title">🌿 Sensor Soil Moisture &amp; DHT</h2>
+              <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+                <span class="control-desc" style="margin-top: 0;">Update: <strong id="plant-detail-time">-</strong></span>
+                <span id="plant-node-freshness" style="font-size: 12px;">Menunggu Node</span>
+              </div>
+            </div>
+
+            <div class="crop-phase-guides" style="margin-top: 4px;">
+              <div class="crop-guide-chip">
+                <span>ID Tanaman</span>
+                <strong id="plant-detail-code">-</strong>
+              </div>
+              <div class="crop-guide-chip">
+                <span>Blok / Jalur</span>
+                <strong id="plant-detail-zone">-</strong>
+              </div>
+              <div class="crop-guide-chip">
+                <span>Soil Moisture</span>
+                <strong id="plant-soil-moisture">- %</strong>
+              </div>
+              <div class="crop-guide-chip">
+                <span>Status Kelembapan Tanah</span>
+                <strong id="plant-soil-status">Menunggu data</strong>
+              </div>
+              <div class="crop-guide-chip">
+                <span>Suhu Udara (DHT)</span>
+                <strong id="plant-dht-temp">- °C</strong>
+              </div>
+              <div class="crop-guide-chip">
+                <span>Kelembapan Udara (DHT)</span>
+                <strong id="plant-dht-hum">- % RH</strong>
+              </div>
+            </div>
+
+            <div class="status-log-box" id="plant-detail-summary">
+              Scan QR code pada alat atau masukkan ID tanaman untuk melihat data Soil Moisture &amp; DHT.
+            </div>
+
+            <div class="status-log-box" id="plant-dosing-context" style="margin-top: 8px;">
+              Scan QR atau masukkan ID tanaman untuk melihat saran kondisi titik tanam.
+            </div>
+
+            <div class="notif-settings-header" style="margin-top: 16px; margin-bottom: 8px;">
+              <h3 class="notif-settings-title" style="font-size: 14px;">Daftar Node Terpantau (Klik untuk Pilih)</h3>
+            </div>
+            <div class="notif-history-list" id="plant-nodes-list" style="max-height: 170px;">
+              <div class="notif-log-item">
+                <span>Belum ada node tanaman terdeteksi (contoh: MLN-A01, MLN-A02).</span>
+                <span class="notif-log-time">-</span>
+              </div>
+            </div>
+
+            <div class="notif-settings-header" style="margin-top: 16px; margin-bottom: 8px;">
+              <h3 class="notif-settings-title" style="font-size: 14px;">Riwayat Identifikasi Sesi Ini</h3>
+            </div>
+            <div class="notif-history-list" id="plant-id-history-list" style="max-height: 170px;">
+              <div class="notif-log-item">
+                <span>Belum ada data identifikasi.</span>
+                <span class="notif-log-time">-</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=20261216-3"></script>
 </body>
 </html>
